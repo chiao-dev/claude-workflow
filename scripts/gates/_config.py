@@ -14,6 +14,8 @@ AGENTS.md 是寫給 AI 讀的散文;腳本需要真正的設定檔。
       globs: ["App/**/*.swift"]    # G8 在哪裡找建構點
     lint: "swiftlint lint --quiet"     # 會把變更的檔案路徑接在後面
     test: "./scripts/verify.sh"        # 沒設定的話 G4 直接算失敗
+    test_only: "npx vitest run"        # 選填。只跑指定的測試檔(路徑接在後面);變異清單逐條用它,沒設就跑整套 test
+    mutation_max: 20                   # 選填。變異清單每卡最多幾條(scripts/gates/mutation)
     smoke: "./scripts/smoke.sh"        # 用真的入口跑一次、拿到真的結果;沒設定 = 失敗
     smoke_timeout: 600                 # 秒;超時算 hang
     smoke_max_s: null                  # 秒;整支 smoke 超過就 FAIL(效能最低保障)。不設 = 不檢查
@@ -57,6 +59,9 @@ DEFAULTS = {
     # 「沒有人檢查」和「檢查通過」是兩件完全不同的事。
     "lint": None,
     "test": None,
+    # 變異清單(改造方案 2.4)每一條只跑本卡自己的測試檔;沒設 = 每條都跑整套 test(結果一樣對,只是慢)。
+    "test_only": None,
+    "mutation_max": 20,
     "smoke": None,
     "smoke_timeout": 600,
     "smoke_max_s": None,

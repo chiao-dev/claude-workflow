@@ -78,6 +78,7 @@ S13 ⏸ 你按 merge      merge 後 cleanup 清掉這張卡的 worktree(先確�
 付費判定
   G9   spec-oracle     隔離的第二讀者,只憑規格寫驗收測試;full 卡只在金流 / 權限 / 不可逆資料或 S4 有分歧時派
   G10  code-adversary  每條主張附可執行的重現;must_fix / ask_user / overbuilt
+       mutation         審查者只開「改壞清單」,腳本逐條套用 → 只跑本卡的測試 → 還原;存活的直接是 must_fix
        fix-reviewer    審查後的修正只派增量審查:修好了沒、有沒有帶進新問題
 ```
 
@@ -164,12 +165,12 @@ claude-workflow/
 │   ├── spec-grill.md               挑洞,兼第一個讀者
 │   ├── spec-reader.md              隔離,tools: []
 │   ├── spec-oracle.md              隔離,tools: []
-│   ├── code-adversary.md           有 Bash,要真的去跑重現
+│   ├── code-adversary.md           有 Bash,要真的去跑重現;測試假綠只開改壞清單,由腳本跑
 │   ├── fix-reviewer.md             審查後的修正只看那段 diff(增量審查)
 │   ├── red-writer.md               S7 寫測試並擷取 RED 證據
 │   └── green-writer.md             S8 實作;「衝突就停」寫死在定義裡
 ├── scripts/
-│   ├── gates/                       關卡的實作(+ smoke / test-review / findings / loop / pr-comment / cleanup / dispatch)
+│   ├── gates/                       關卡的實作(+ smoke / test-review / findings / mutation / loop / pr-comment / cleanup / dispatch)
 │   ├── setup.sh
 │   └── init-project.sh
 ├── commands/                        slash commands

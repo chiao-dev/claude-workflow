@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""mutation — 變異清單:審查者只開「把哪裡改壞」,這支逐條套用 → 跑測試 → 還原(改造方案 2.4)。
+
+測試全綠不代表有守住:把產品程式改壞一處,測試還是全綠,那條防線就是裝飾品(假綠)。
+以前由審查者自己挑、自己注入、自己跑、自己還原 —— 每次抽到的點不同,跑沒跑也只能信它說的。
+現在審查者只登記清單(存檔,之後重跑的是同一條),判定全由這支做:
+
+  被殺 (killed)    套用後測試變紅 → 有守住
+  存活 (survived)  套用後測試照樣全綠 → 直接成為 confirmed 的 must_fix(id 就是 M-n),走一般的修復迴圈
+  失效 (gone)      要改的那段不在了(檔案改過)→ 判不了,**不算被殺**
+
+用法:
+  mutation <spec.yaml> add [--gate G10|G10-fix] < 清單.json
+        登記。stdin 是 JSON list,每條:
+          {"file": "產品檔的相對路徑", "find": "檔案裡只出現一次的原文", "replace": "改壞後的文字",
+           "title": "這條在驗什麼", "sc": "SC-003"}          (sc 選填)
+        收不進來的逐條講原因(找不到、出現不只一次、不是產品檔、超過上限),其他照收
+  mutation <spec.yaml> run                 跑所有還沒跑過的;存活的收成 must_fix
+  mutation <spec.yaml> run M-003 [M-005]   重跑指定的(修完之後確認:被殺才算修好)
+  mutation <spec.yaml> list                每條的最後結果
+  mutation <spec.yaml> try [--base <rev>] < 一條.json
+        召回考題用:跑一條,不登記、不收 finding、什麼都不寫。
+        --base:本卡從哪個 commit 分出去(已經併進整合分支的樹算不出來,要給)
+
+跑哪些測試:**只跑本卡新增或改過的測試檔**(整合分支的 merge-base → 工作樹、符合 tests.globs 的),
+用 pipeline.yaml 的 `test_only` 指令、檔案路徑接在後面。沒設 test_only、或本卡沒有測試檔 → 跑整套 `test`。
+整套測試照舊在 G4 與 CI 跑,這裡不重複。每卡最多 `mutation_max`(預設 20)條。
+
+已知的限制:
+  · 改壞之後編不過、或測試卡住逾時,都算被殺。每次執行的輸出尾段留在 evidence/mutations.json,可以回頭查
+  · 靠測試指令自己發現檔案變了。只比「整秒的修改時間 + 檔案大小」的快取(例如 Python 的 .pyc)在同一秒內
+    會把改壞的檔當成沒變 —— 那種專案的 test / test_only 指令要自己關掉快取(python -B)
+  · 一次只能跑一份(直接改工作樹裡的檔)。跑到一半被砍,原檔留在 evidence/.mutation-backup,
+    下次不管跑哪個動作都先還原;證據表看到備份還在會擋
+
+退出碼(run / try): 0 都被殺 / 1 有存活 / 2 判不了(沒套變異測試就紅、要改的那段不見了)
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import pathlib
+import signal
+import subprocess
+import sys
+import time
+import urllib.parse
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import _config  # noqa: E402
+from _common import _safe_read_repo_file, evidence_dir, own_changes, read_json, repo_root, write_json  # noqa: E402
+from _state import tree_fingerprint  # noqa: E402
+
+HERE = pathlib.Path(__file__).resolve().parent
+BACKUP = ".mutation-backup"
+LABEL = {"killed": "被殺", "survived": "存活", "gone": "失效"}
+TAIL = 600
+BASELINE_TIMEOUT_S = 45 * 60
+MIN_TIMEOUT_S = 10 * 60
+
+
+def now() -> str:
+    return datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def flag(argv: list[str], name: str) -> str | None:
+    return argv[argv.index(name) + 1] if name in argv and argv.index(name) + 1 < len(argv) else None
+
+
+def load(ev: pathlib.Path) -> dict:
+    return read_json(ev / "mutations.json") or {"items": []}
+
+
+def restore_leftovers(root: pathlib.Path, ev: pathlib.Path) -> list[str]:
+    """上次連 finally 都沒機會跑(SIGKILL、記憶體不足)→ 產品檔停在改壞的狀態。注入前先落了備份,這裡還回去。"""
+    backup, restored = ev / BACKUP, []
+    if backup.is_dir():
+        for bak in sorted(backup.iterdir()):
+            rel = urllib.parse.unquote(bak.name)
+            (root / rel).write_bytes(bak.read_bytes())
+            bak.unlink()
+            restored.append(rel)
+        backup.rmdir()
+    return restored
+
+
+def test_files(root: pathlib.Path, config: dict) -> set[str]:
+    # ponytail: 每個 glob 走一次目錄樹;globs 設得很寬(沒設、用預設值)的大專案會慢,那時改成只比對變更的檔
+    return {str(p.relative_to(root)) for g in config["tests"]["globs"] for p in root.glob(g) if p.is_file()}
+
+
+def problem(root: pathlib.Path, item, tests: set[str]) -> str | None:
+    """這一條能不能明確地套用在一個產品檔上;可以回 None。"""
+    if not isinstance(item, dict):
+        return "每條要是一個 mapping"
+    missing = [k for k in ("file", "find", "title") if not (isinstance(item.get(k), str) and item[k].strip())]
+    if not isinstance(item.get("replace"), str):   # 空字串可以:改壞的方式是刪掉那段
+        missing.append("replace")
+    if missing:
+        return f"缺 {', '.join(missing)}"
+    if item["find"] == item["replace"]:
+        return "沒有改動(find 和 replace 一樣)"
+    path = pathlib.PurePosixPath(item["file"])
+    if path.is_absolute() or ".." in path.parts:
+        return "路徑必須是 repo 內的相對路徑"
+    rel = path.as_posix()
+    if rel.startswith("specs/"):
+        return "specs/ 底下的檔不是產品程式"
+    if rel in tests:
+        return "這是測試檔 —— 清單只收產品檔"
+    count, why = occurrences(root, rel, item["find"])
+    if count == 0:
+        return why or "找不到要改的那段(find 要和檔案裡的原文一字不差)"
+    if count > 1:
+        return f"要改的那段出現 {count} 次,有歧義 —— 多帶幾個字,讓它只出現一次"
+    return None
+
+
+def occurrences(root: pathlib.Path, rel: str, find: str) -> tuple[int, str]:
+    """(find 在檔案裡出現幾次, 讀不了的原因)。"""
+    payload, status, detail = _safe_read_repo_file(root, rel)
+    if status != "ok" or payload is None:
+        return 0, f"讀不到這個檔({detail or status})"
+    try:
+        return payload.decode("utf-8").count(find), ""
+    except UnicodeDecodeError:
+        return 0, "不是 UTF-8 文字檔"
+
+
+def kill_group(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def run_cmd(cmd: list[str], root: pathlib.Path, timeout: float) -> tuple[int, str, bool, float]:
+    """(退出碼, 輸出尾段, 逾時了沒, 秒數)。自己開 process group:逾時或被中斷時要殺的是整棵樹,不是只殺最外層。"""
+    started = time.monotonic()
+    try:
+        proc = subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                errors="replace", start_new_session=True)
+    except OSError as exc:
+        return 127, f"指令跑不起來:{exc}", False, 0.0
+    timed_out = False
+    try:
+        output, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        kill_group(proc)
+        try:
+            output, _ = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            output = ""
+    except BaseException:   # Ctrl-C、SIGTERM:測試還在跑就先殺掉,呼叫端的 finally 才還原檔案
+        kill_group(proc)
+        raise
+    return proc.returncode, (output or "")[-TAIL:], timed_out, round(time.monotonic() - started, 1)
+
+
+def prepare(root: pathlib.Path, config: dict, count: int, base: str | None = None):
+    """決定跑哪些測試,先不套變異跑一次(基線)。回傳 (指令, 範圍, 每條的時限, 樹);基線就紅 → None。
+
+    基線一定要跑、而且跑的是同一條指令:它本來就紅的話,每一條都會「被殺」,整份結果是假的。"""
+    only, full = config.get("test_only"), str(config.get("test") or "").split()
+    files = sorted((own_changes(root, scope=".", since=base) or set()) & test_files(root, config)) if only else []
+    if files:
+        cmd, scope, where = str(only).split() + files, files, f"只跑本卡 {len(files)} 個測試檔"
+    else:
+        cmd, scope = full, "full"
+        where = "整套(" + ("本卡沒有新增或改過的測試檔" if only else "pipeline.yaml 沒設 test_only") + ")"
+    if not cmd:
+        print("✘ specs/pipeline.yaml 沒設 test —— 沒有測試可以跑")
+        return None
+    print(f"變異清單:{count} 條 · 測試:{where}")
+    code, tail, timed_out, seconds = run_cmd(cmd, root, BASELINE_TIMEOUT_S)
+    if code != 0 or timed_out:
+        print(f"✘ 基線就紅:還沒套任何變異,`{' '.join(cmd)}` 就沒過(exit {code}{',逾時' if timed_out else ''})。"
+              f"先讓它在現在的樹上是綠的,不然每一條都會被當成被殺。\n{tail}")
+        return None
+    try:
+        tree = tree_fingerprint(root)
+    except RuntimeError:
+        tree = None
+    # ponytail: 逾時 = 基線的 10 倍、至少 10 分鐘,逾時算被殺;機器忙到慢 10 倍以上才會誤判,那時留有 timed_out 可查
+    limit = float(os.environ.get("MUTATION_TIMEOUT") or 0)   # 測試用:直接指定每條的時限(秒)
+    return cmd, scope, limit or max(MIN_TIMEOUT_S, seconds * 10), tree
+
+
+def apply(root: pathlib.Path, ev: pathlib.Path, item: dict, cmd: list[str], timeout: float) -> dict:
+    """套用一條 → 跑測試 → 還原。回傳這次執行的結果。"""
+    rel = pathlib.PurePosixPath(item["file"]).as_posix()
+    count, why = occurrences(root, rel, item["find"])
+    if count != 1:
+        return {"result": "gone", "why": why or ("要改的那段不見了" if count == 0 else f"要改的那段出現 {count} 次")}
+    target = root / rel
+    original = target.read_bytes()   # 還原用位元組:經過文字模式來回一次,CRLF 就沒了,工作樹指紋跟著變
+    backup = ev / BACKUP
+    backup.mkdir(parents=True, exist_ok=True)
+    bak = backup / urllib.parse.quote(rel, safe="")
+    bak.write_bytes(original)        # 先落備份,被砍也還得回來
+    try:
+        target.write_bytes(original.decode("utf-8").replace(item["find"], item["replace"], 1).encode("utf-8"))
+        code, tail, timed_out, seconds = run_cmd(cmd, root, timeout)
+    finally:
+        target.write_bytes(original)
+        bak.unlink()
+        if not any(backup.iterdir()):
+            backup.rmdir()
+    return {"result": "survived" if code == 0 and not timed_out else "killed", "exit": code, "duration_s": seconds,
+            **({"timed_out": True} if timed_out else {}), "tail": tail}
+
+
+def report(item: dict, record: dict) -> None:
+    note = "(逾時,當成被殺)" if record.get("timed_out") else f"({record['why']})" if record.get("why") else ""
+    print(f"  {LABEL[record['result']]}  {item.get('id') or '-':<6} {item['file']}  {item['title']}{note}")
+
+
+def promote(root: pathlib.Path, spec_path: pathlib.Path, item: dict) -> None:
+    """存活的那條收成 confirmed 的 must_fix:是這支剛實跑出來的,不需要誰再確認一次。"""
+    findings = str(HERE / "findings")
+    repro = f"scripts/gates/mutation {spec_path.relative_to(root).as_posix()} run {item['id']}"
+    add = [findings, str(spec_path), "add", "--id", item["id"], "--gate", item.get("gate") or "G10",
+           "--class", "must_fix", "--title", f"測試假綠:{item['title']}({item['file']})", "--repro", repro,
+           *(["--sc", item["sc"]] if item.get("sc") else [])]
+    for cmd in (add, [findings, str(spec_path), "set", item["id"], "confirmed"]):
+        proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+        if proc.returncode != 0:
+            print(f"         ✘ {item['id']} 沒收進 findings:{(proc.stdout + proc.stderr).strip()[:160]}")
+            return
+    print(f"         → 收成 must_fix {item['id']}。修法是補一條殺得掉它的測試;修完重跑 `{repro}`,被殺才算修好")
+
+
+def cmd_add(root: pathlib.Path, ev: pathlib.Path, config: dict, argv: list[str]) -> int:
+    cap, gate = config.get("mutation_max"), flag(argv, "--gate") or "G10"
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 0:
+        print("✘ specs/pipeline.yaml 的 mutation_max 要是非負整數 —— 先跑 config-check")
+        return 2
+    if gate not in ("G10", "G10-fix"):
+        print("✘ --gate 只能是 G10 或 G10-fix")
+        return 2
+    try:
+        incoming = json.loads(sys.stdin.read())
+    except ValueError:
+        incoming = None
+    if not isinstance(incoming, list):
+        print("✘ stdin 要是一個 JSON list(每條有 file / find / replace / title)")
+        return 2
+    state = load(ev)
+    items, tests, rejected = state["items"], test_files(root, config), 0
+    for n, raw in enumerate(incoming, 1):
+        label = f"第 {n} 條" + (f"({raw['title']})" if isinstance(raw, dict) and isinstance(raw.get("title"), str) else "")
+        why = problem(root, raw, tests)
+        if why:
+            print(f"  ✘ {label}  {why}")
+            rejected += 1
+            continue
+        item = {"file": pathlib.PurePosixPath(raw["file"]).as_posix(), "find": raw["find"], "replace": raw["replace"]}
+        twin = next((i for i in items if all(i.get(k) == v for k, v in item.items())), None)
+        if twin:
+            print(f"  = {label}  已登記({twin['id']})")
+            continue
+        if len(items) >= cap:
+            print(f"  ✘ {label}  超過上限 {cap} 條 —— 挑最可能沒被測試守住的,其他不收")
+            rejected += 1
+            continue
+        mid = f"M-{len(items) + 1:03d}"
+        items.append({"id": mid, "gate": gate, **item, "title": raw["title"].strip(),
+                      **({"sc": raw["sc"].strip()} if isinstance(raw.get("sc"), str) and raw["sc"].strip() else {}),
+                      "at": now()})
+        print(f"  + {mid}  {item['file']}  {raw['title'].strip()}")
+    write_json(ev / "mutations.json", state)
+    print(f"變異清單:{len(items)} / {cap} 條" + (f" · {rejected} 條沒收" if rejected else ""))
+    return 1 if rejected else 0
+
+
+def cmd_run(root: pathlib.Path, ev: pathlib.Path, config: dict, spec_path: pathlib.Path, ids: list[str]) -> int:
+    state = load(ev)
+    by_id = {i["id"]: i for i in state["items"]}
+    unknown = [i for i in ids if i not in by_id]
+    if unknown:
+        print(f"✘ 清單裡沒有 {', '.join(unknown)}")
+        return 2
+    todo = [by_id[i] for i in ids] if ids else [i for i in state["items"] if not i.get("runs")]
+    if not todo:
+        print("變異清單:沒有還沒跑的")
+        return 0
+    ready = prepare(root, config, len(todo))
+    if ready is None:
+        return 2
+    cmd, scope, timeout, tree = ready
+    for item in todo:
+        record = {"at": now(), "tree": tree, "tests": scope, **apply(root, ev, item, cmd, timeout)}
+        item.setdefault("runs", []).append(record)
+        write_json(ev / "mutations.json", state)   # 一條一存:跑到一半被中斷,前面的結果還在
+        report(item, record)
+    results = [i["runs"][-1]["result"] for i in todo]
+    known = {i.get("id") for i in (read_json(ev / "findings.json") or {}).get("items") or []}
+    for item in todo:
+        if item["runs"][-1]["result"] == "survived" and item["id"] not in known:
+            promote(root, spec_path, item)
+    print(f"{len(todo)} 條:" + " · ".join(f"{LABEL[k]} {results.count(k)}" for k in LABEL if k in results))
+    return 1 if "survived" in results else 2 if "gone" in results else 0
+
+
+def cmd_try(root: pathlib.Path, ev: pathlib.Path, config: dict, argv: list[str]) -> int:
+    try:
+        item = json.loads(sys.stdin.read())
+    except ValueError:
+        item = None
+    why = problem(root, item, test_files(root, config))
+    if why:
+        print(f"✘ 判不了:{why}")
+        return 2
+    ready = prepare(root, config, 1, flag(argv, "--base"))
+    if ready is None:
+        return 2
+    cmd, _scope, timeout, _tree = ready
+    record = apply(root, ev, item, cmd, timeout)
+    report(item, record)
+    return {"killed": 0, "survived": 1}.get(record["result"], 2)
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2 or argv[1] not in ("add", "run", "list", "try"):
+        print(__doc__)
+        return 2
+    # 預設的 SIGTERM 直接結束、不跑 finally —— 產品檔會停在改壞的狀態
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    spec_path = pathlib.Path(argv[0]).resolve()
+    root = repo_root(spec_path.parent)
+    ev = evidence_dir(spec_path)
+    restored = restore_leftovers(root, ev)
+    if restored:
+        print(f"⚠ 上次跑到一半被中斷,已從備份還原:{', '.join(restored)}")
+    config = _config.load(root)
+    verb, rest = argv[1], argv[2:]
+    if verb == "add":
+        return cmd_add(root, ev, config, rest)
+    if verb == "run":
+        return cmd_run(root, ev, config, spec_path, rest)
+    if verb == "try":
+        return cmd_try(root, ev, config, rest)
+    for item in load(ev)["items"]:
+        result = (item.get("runs") or [{}])[-1].get("result")
+        print(f"  {LABEL.get(result, '還沒跑')}  {item['id']:<6} {item['file']}  {item['title']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

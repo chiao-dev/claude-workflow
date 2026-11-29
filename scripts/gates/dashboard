@@ -644,8 +644,31 @@ def main(argv: list[str]) -> int:
     }
     stale_dispatch = {gate: why for gate, (used, why) in drifted.items() if used is None}
     fix_reviewed = {gate: used for gate, (used, _) in drifted.items() if used is not None}
+    # 變異清單(改造方案 2.4):審查者只開清單,scripts/gates/mutation 逐條跑。清單沒跑完,這次審查就還沒做完。
+    mutations = [m for m in (read_json(ev / "mutations.json") or {}).get("items") or [] if isinstance(m, dict)]
+
+    def last_result(m: dict):
+        runs = m.get("runs")
+        return runs[-1].get("result") if isinstance(runs, list) and runs and isinstance(runs[-1], dict) else None
+
+    m_counts = {k: sum(last_result(m) == k for m in mutations) for k in ("killed", "survived", "gone")}
+    m_counts = {"total": len(mutations), **m_counts, "unrun": len(mutations) - sum(m_counts.values())}
+    status_of = {i.get("id"): i.get("status") for i in items if isinstance(i, dict)}
+    # 存活的那條只有兩條出路:補測試後重跑被殺,或人決定照樣出貨(accepted_risk)。
+    # 記成 fixed / void 卻沒有被殺的紀錄 → 不認:修好了沒由重跑判定,不靠誰說。還在處理中的已經算在 pending 裡。
+    # ponytail: 重跑變成「失效」(那段產品碼被改掉)就不再擋 —— 靠增量審查看那段 diff;被拿來閃躲的話改成失效也要人決定
+    m_unproven = [m.get("id") for m in mutations
+                  if last_result(m) == "survived" and status_of.get(m.get("id")) != "accepted_risk"
+                  and not any(p.get("id") == m.get("id") for p in pending)]
+    m_problems = ([f"變異清單 {m_counts['unrun']} 條還沒跑(mutation {args[0]} run)"] if m_counts["unrun"] else []) + [
+        f"{mid} {'記成 ' + status_of[mid] if status_of.get(mid) else '沒收成 finding'},但最後一次重跑仍存活" for mid in m_unproven]
     # G9/10 為什麼沒過要分得出來(寫進 _yield):全算「失敗」的話,306/435 這種數字無法解讀
-    if not (scripts_green and smoke_ok):
+    if (ev / ".mutation-backup").is_dir():
+        # 變異跑到一半被砍、連還原都沒跑到:產品檔現在可能就是改壞的,其他關卡的結果都不能信
+        review_state = "findings_pending"
+        gates.append({"id": "G9/10", "what": "獨立讀者 + 對抗審查", "ok": False,
+                      "note": f"變異跑到一半被中斷,產品檔可能還是改壞的 —— 跑 `mutation {args[0]} list` 會先還原"})
+    elif not (scripts_green and smoke_ok):
         review_state = "upstream_red"
         gates.append({"id": "G9/10", "what": "獨立讀者 + 對抗審查", "ok": False,
                       "note": "未跑 —— 腳本或 smoke 沒過,不花這個錢"})
@@ -662,11 +685,14 @@ def main(argv: list[str]) -> int:
         gates.append({"id": "G9/10", "what": "獨立讀者 + 對抗審查", "ok": False,
                       "note": "審查過期(" + "; ".join(f"{gate}: {why}" for gate, why in stale_dispatch.items()) + ")"})
     else:
-        review_state = "findings_pending" if pending or halted else "pass"
+        review_state = "findings_pending" if pending or halted or m_problems else "pass"
         s = findings.get("summary") or {}
-        gates.append({"id": "G9/10", "what": "獨立讀者 + 對抗審查", "ok": not pending and not halted,
+        gates.append({"id": "G9/10", "what": "獨立讀者 + 對抗審查", "ok": not pending and not halted and not m_problems,
                       "note": f"提出 {s.get('proposed', 0)} → 作廢 {s.get('void', 0)} → 證實 {s.get('confirmed', 0)}"
                               + (f" · {len(pending)} 條沒處理完" if pending else "")
+                              + (f" · 變異 {m_counts['total']} 條:被殺 {m_counts['killed']}、存活 {m_counts['survived']}"
+                                 + (f"、失效 {m_counts['gone']}" if m_counts["gone"] else "") if mutations else "")
+                              + "".join(f" · {p}" for p in m_problems)
                               + (" · lite:只要求 G10" if spec_lane == "lite"
                                  else "" if g9_why else " · G9 未派(條件不符)")
                               + "".join(f" · {gate} 之後的修正走增量審查 {len(used)} 段"
@@ -837,6 +863,7 @@ def main(argv: list[str]) -> int:
         "review_state": review_state,
         "attention": [a["tag"] for a in attention],
         "review": findings.get("summary") or {},
+        "mutations": m_counts,   # 變異清單最後一次執行的結果:每卡開了幾條、存活幾條
         # 改造方案 2.3:每一站實際派了哪個模型、交回後過了沒、有沒有升級(scripts/gates/dispatch 記的)
         "dispatch": read_json(ev / "dispatch.json") or {},
     }

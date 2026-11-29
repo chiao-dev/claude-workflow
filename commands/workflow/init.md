@@ -23,6 +23,7 @@ tags: [workflow, init, config]
 | | 測試檔在哪些路徑?| `tests.globs` |
 | | 測試怎麼標 Scenario 編號?(預設:測試描述字串以 `SC-nnn` 開頭)| `tests.scenario_pattern` |
 | 指令 | 跑全部測試的指令?| `test` |
+| | 只跑指定幾個測試檔的指令?(檔案路徑會接在後面;變異清單逐條用它。選填 —— 沒有就每條跑整套,結果一樣只是慢)| `test_only` |
 | | lint 指令?(會把變更檔的路徑接在後面)| `lint` |
 | | **smoke 指令?** 用真的入口跑一次、拿到真的結果 —— UI 就開 app 導航到目標畫面截圖到 `$SMOKE_SCREENSHOTS`;API 就打一次端點;CLI 就跑一次。沒有的話**現在一起寫一支** `scripts/smoke.sh` | `smoke` `smoke_timeout` `smoke_max_s`(整支 smoke 的秒數上限,效能底線;不填不檢查) |
 | 版本 | 整合分支叫什麼?| `integration_branch` |

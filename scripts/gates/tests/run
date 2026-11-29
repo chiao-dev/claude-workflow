@@ -3259,6 +3259,276 @@ def test_fewer_dispatch(tmp: pathlib.Path) -> None:
     check("green-writer.md:交回前要跑 --self-check", "--self-check" in (agents / "green-writer.md").read_text())
 
 
+def test_mutation(tmp: pathlib.Path) -> None:
+    """改造方案 2.4(變異清單):審查者只開「改壞清單」,腳本逐條套用 → 只跑本卡的測試 → 還原。
+    存活的直接成為 must_fix;修好了沒由重跑同一條判定,不靠誰說。以前是審查者自己挑、自己注入、自己跑,
+    每次抽到的點不同 —— 召回考題實測假綠類 0/3,量到的是抽樣運氣。"""
+    import signal
+    import time
+    if str(GATES) not in sys.path:
+        sys.path.insert(0, str(GATES))
+    import _config
+    spec = "specs/demo/spec.yaml"
+    script = str(GATES / "mutation")
+    rp = "risk_paths: {permissions: [], privacy: [], payments: [], irreversible_data: [], critical_security: [], core_entrypoint: []}\n"
+    # 第二行故意用 CRLF:還原要一個位元組都不差,不然工作樹指紋變了,smoke 與審查全部過期
+    PRODUCT = b"def add(a, b):\n    return a + b\r\n\n\ndef clamp(x):\n    if x > 10:\n        return 10\n    return x\n"
+    ADD = {"file": "src/calc.py", "find": "return a + b", "replace": "return a - b", "title": "加法變減法", "sc": "SC-001"}
+    CLAMP = {"file": "src/calc.py", "find": "if x > 10:", "replace": "if x > 99:", "title": "上限沒人守"}
+    TEN = {"file": "src/calc.py", "find": "return 10", "replace": "return 11", "title": "上限值"}
+
+    def repo(name: str, extra: str = "", test_only: bool = True) -> pathlib.Path:
+        root = make_repo(tmp / name)
+        freeze(root)
+        shutil.copy(root / "specs/demo/spec.yaml", root / "specs/demo/evidence/spec.approved.yaml")
+        (root / "Tests").mkdir()
+        (root / "Tests" / "DemoTests.swift").write_text(
+            '@Test("SC-001 a") func a() { #expect(x == .emptyList) }\n'
+            '@Test("SC-002 b") func b() { #expect(e == NetworkError.offline) }\n')
+        (root / "specs/demo/evidence/red.json").write_text(json.dumps({
+            "counts": {"assertion": 2}, "reconciliation": [{"reconciled": True}], "tests": []}))
+        (root / "specs/demo/evidence/test-review.agent.json").write_text('{"findings": []}')
+        (root / "src").mkdir()
+        (root / "src" / "calc.py").write_bytes(PRODUCT)
+        (root / "checks").mkdir()
+        # 別張卡留下的舊測試:守著 clamp 的上限。本卡自己的測試沒守到 —— 只跑本卡測試時那條變異要存活
+        (root / "checks" / "test_old.py").write_text(
+            'import sys; sys.path.insert(0, "src")\nfrom calc import clamp\nassert clamp(11) == 10\n')
+        # -B:不寫 .pyc。同一秒內改成一樣長的內容,舊的 .pyc 會被當成還有效,變異就白套了
+        (root / "run_checks.py").write_text(
+            "import glob, subprocess, sys\n"
+            'files = sys.argv[1:] or sorted(glob.glob("checks/test_*.py"))\n'
+            'sys.exit(max([subprocess.run([sys.executable, "-B", f]).returncode for f in files] or [0]))\n')
+        (root / "specs" / "pipeline.yaml").write_text(
+            'runner: swift-testing\ntests:\n  globs: ["Tests/**/*.swift", "checks/test_*.py"]\n'
+            'reachability:\n  globs: ["App/**/*.swift"]\n'
+            'lint: "true"\ntest: "python3 run_checks.py"\nsmoke: "true"\n'
+            + ('test_only: "python3 run_checks.py"\n' if test_only else "") + rp + extra)
+        run_gate("test-review", spec, cwd=root)
+        freeze(root, ["Tests/DemoTests.swift", "checks/test_old.py"])
+        commit_base(root)
+        # 本卡的改動:一個新測試檔,還沒 commit(流程到 S10 才第一次 commit)
+        (root / "checks" / "test_new.py").write_text(
+            'import sys; sys.path.insert(0, "src")\nfrom calc import add, clamp\nassert add(1, 2) == 3\nassert clamp(5) == 5\n')
+        run_gate("smoke", spec, cwd=root)
+        dispatched(root)
+        return root
+
+    def mut(root: pathlib.Path, *args: str, stdin=None, env: dict | None = None) -> tuple[int, str]:
+        proc = subprocess.run([script, spec, *args], cwd=root, capture_output=True, text=True,
+                              input=None if stdin is None else (stdin if isinstance(stdin, str) else json.dumps(stdin)),
+                              env={**os.environ, **(env or {})})
+        return proc.returncode, proc.stdout + proc.stderr
+
+    def listed(root: pathlib.Path) -> dict:
+        path = root / "specs/demo/evidence/mutations.json"
+        return {i["id"]: i for i in json.loads(path.read_text())["items"]} if path.exists() else {}
+
+    def last(root: pathlib.Path, mid: str) -> dict:
+        return (listed(root)[mid].get("runs") or [{}])[-1]
+
+    def found(root: pathlib.Path) -> dict:
+        return {i["id"]: i for i in json.loads((root / "specs/demo/evidence/findings.json").read_text())["items"]}
+
+    def review_line(root: pathlib.Path, *args: str) -> tuple[int, str, str]:
+        code, out = run_gate("dashboard", spec, *args, cwd=root)
+        return code, next((ln for ln in out.splitlines() if "G9/10" in ln), ""), out
+
+    # ---- 登記:收得進來的每一條都要能明確地套用在產品檔上
+    root = repo("mutation-add")
+    code, line, out = review_line(root)
+    check("變異清單:沒有清單的卡照舊全綠(零條不算失敗)", code == 0 and "自動推:可以" in out, out[-300:])
+    code, out = mut(root, "add", stdin=[ADD, CLAMP])
+    check("mutation add:收兩條,編號 M-001、M-002,還沒跑",
+          code == 0 and list(listed(root)) == ["M-001", "M-002"] and not any(i.get("runs") for i in listed(root).values())
+          and listed(root)["M-001"].get("sc") == "SC-001" and listed(root)["M-001"].get("gate") == "G10", out)
+    for label, item, word in (
+            ("找不到要改的那段", {**TEN, "find": "return a * b"}, "找不到"),
+            ("要改的那段出現不只一次(有歧義)", {**TEN, "find": "return"}, "出現 3 次"),
+            ("改了等於沒改", {**TEN, "replace": TEN["find"]}, "沒有改動"),
+            ("檔案在 repo 外面", {**TEN, "file": "../outside.py"}, "repo 內"),
+            ("絕對路徑", {**TEN, "file": str(root / "src/calc.py")}, "repo 內"),
+            ("改的是測試檔", {**TEN, "file": "checks/test_new.py", "find": "assert add(1, 2) == 3", "replace": "pass"}, "測試檔"),
+            ("改的是 specs/ 底下的檔", {**TEN, "file": "specs/demo/spec.yaml", "find": "name: demo", "replace": "name: x"}, "specs/"),
+            ("沒寫說明", {k: v for k, v in TEN.items() if k != "title"}, "title")):
+        code, out = mut(root, "add", stdin=[item])
+        check(f"mutation add:{label} → 不收,講出原因", code == 1 and word in out and len(listed(root)) == 2, out)
+    code, out = mut(root, "add", stdin="{不是 json")
+    check("mutation add:讀不懂的輸入 → exit 2,清單不變", code == 2 and len(listed(root)) == 2, out)
+    code, out = mut(root, "add", stdin=[ADD])
+    check("mutation add:同一條重複登記 → 不會變兩條", code == 0 and len(listed(root)) == 2 and "已登記" in out, out)
+    code, out = mut(root, "add", "--gate", "G10-fix", stdin=[TEN, {**TEN, "find": "return a * b"}])
+    check("mutation add:一批裡有好有壞 → 好的照收(記下是哪一關提的)、壞的點名,exit 1",
+          code == 1 and listed(root).get("M-003", {}).get("gate") == "G10-fix" and len(listed(root)) == 3, out)
+
+    check("變異清單上限預設 20 條", _config.DEFAULTS.get("mutation_max") == 20, str(_config.DEFAULTS.get("mutation_max")))
+    capped = repo("mutation-cap", "mutation_max: 2\n")
+    code, out = mut(capped, "add", stdin=[ADD, CLAMP, TEN])
+    check("mutation add:超過上限的不收,講出上限", code == 1 and len(listed(capped)) == 2 and "上限 2" in out, out)
+    code, out = run_gate("config-check", cwd=capped)
+    check("config-check:印出 mutation_max 與 test_only", code == 0 and "mutation_max" in out and "test_only" in out, out)
+    (capped / "specs" / "pipeline.yaml").write_text((capped / "specs" / "pipeline.yaml").read_text().replace("mutation_max: 2", "mutation_max: many"))
+    code, out = run_gate("config-check", cwd=capped)
+    check("config-check:mutation_max 不是非負整數 → FAIL", code == 1 and "mutation_max" in out.splitlines()[-1], out[-200:])
+    code, out = mut(capped, "add", stdin=[TEN])
+    check("mutation add:上限設壞了 → 不猜,exit 2", code == 2 and "mutation_max" in out, out)
+
+    # ---- 證據表:清單沒跑完,G9/10 不算過
+    root = repo("mutation-run")
+    mut(root, "add", stdin=[ADD, CLAMP])
+    code, line, out = review_line(root)
+    check("dashboard:清單有還沒跑的 → G9/10 不綠,講出幾條", code == 1 and "✘" in line and "2 條還沒跑" in line, line)
+    last_yield = lambda: json.loads((root / "specs/_yield.jsonl").read_text().splitlines()[-1])
+    check("dashboard:清單沒跑完 → review_state findings_pending(不是 pass)",
+          last_yield()["review_state"] == "findings_pending", str(last_yield()["review_state"]))
+
+    # ---- 執行:逐條套用 → 只跑本卡的測試 → 還原
+    code, out = mut(root, "run")
+    check("mutation run:被本卡測試抓到 → 被殺;沒抓到 → 存活,exit 1",
+          code == 1 and last(root, "M-001").get("result") == "killed" and last(root, "M-002").get("result") == "survived", out)
+    check("mutation run:跑完產品檔一個位元組都沒變(含 CRLF),備份也清掉",
+          (root / "src/calc.py").read_bytes() == PRODUCT and not (root / "specs/demo/evidence/.mutation-backup").exists())
+    check("mutation run:只跑本卡新增或改過的測試檔 —— 舊測試守著、本卡沒守的地方照樣存活",
+          last(root, "M-002").get("tests") == ["checks/test_new.py"] and "只跑本卡" in out, str(last(root, "M-002")) + out)
+    check("mutation run:每次執行留下輸出尾段與當時的樹(編譯失敗也算被殺,事後要查得到)",
+          "AssertionError" in last(root, "M-001").get("tail", "") and str(last(root, "M-001").get("tree", "")).startswith("tree:"),
+          str(last(root, "M-001")))
+    f = found(root).get("M-002", {})
+    check("mutation run:存活的直接成為 confirmed 的 must_fix,重現就是重跑同一條;被殺的不進 findings",
+          f.get("class") == "must_fix" and f.get("status") == "confirmed" and f.get("gate") == "G10"
+          and f.get("repro") == "scripts/gates/mutation specs/demo/spec.yaml run M-002"
+          and "假綠" in f.get("title", "") and "M-001" not in found(root), str(found(root)))
+    code, out = mut(root, "run")
+    check("mutation run:沒有還沒跑的 → 不重跑、exit 0", code == 0 and len(listed(root)["M-001"]["runs"]) == 1, out)
+    code, out = mut(root, "list")
+    check("mutation list:每條的最後結果", code == 0 and "M-001" in out and "被殺" in out and "M-002" in out and "存活" in out, out)
+
+    code, line, out = review_line(root)
+    check("dashboard:有存活的 → 那條 must_fix 沒處理完,G9/10 不綠;note 列出變異被殺 / 存活數",
+          code == 1 and "1 條沒處理完" in line and "變異 2 條" in line and "被殺 1" in line and "存活 1" in line, line)
+    check("dashboard:變異的數字寫進 _yield(之後才算得出每卡存活幾條)",
+          last_yield().get("mutations") == {"total": 2, "killed": 1, "survived": 1, "gone": 0, "unrun": 0}, str(last_yield().get("mutations")))
+    # 修好了沒由重跑判定:沒重跑(或重跑仍存活)就記成 fixed / void,證據表不認
+    for status in ("fixed", "void"):
+        run_gate("findings", spec, "set", "M-002", status, cwd=root)
+        code, line, out = review_line(root)
+        check(f"dashboard:存活的那條記成 {status},但最後一次重跑仍存活 → G9/10 不綠、點名",
+              code == 1 and "✘" in line and "M-002" in line and "仍存活" in line, line)
+    run_gate("findings", spec, "set", "M-002", "accepted_risk", cwd=root)
+    code, line, out = review_line(root)
+    check("dashboard:存活的那條是人決定照樣出貨(accepted_risk)→ 不擋", code == 0 and "自動推:可以" in out, line + out[-200:])
+
+    # ---- 整條路:loop fix → 補測試 → 重跑同一條被殺 → 增量審查 → fixed
+    run_gate("findings", spec, "set", "M-002", "confirmed", cwd=root)
+    c_fix, _ = run_gate("loop", spec, "fix", "M-002", cwd=root)
+    with (root / "checks" / "test_new.py").open("a") as fh:
+        fh.write("assert clamp(11) == 10\n")
+    code, out = mut(root, "run", "M-002")
+    check("mutation run M-002:補了測試 → 重跑同一條被殺,exit 0,兩次執行都留著",
+          c_fix == 0 and code == 0 and [r["result"] for r in listed(root)["M-002"]["runs"]] == ["survived", "killed"], out)
+    run_gate("smoke", spec, cwd=root)
+    run_gate("findings", spec, "dispatched", "--gate", "G10-fix", "--finding", "M-002", cwd=root)
+    run_gate("loop", spec, "resolved", "M-002", cwd=root)
+    run_gate("findings", spec, "set", "M-002", "fixed", cwd=root)
+    code, line, out = review_line(root)
+    check("整條路走完(loop fix → 補測試 → 重跑被殺 → 增量審查 → fixed)→ 證據表全綠",
+          code == 0 and "自動推:可以" in out and "增量審查 1 段" in line, line + out[-200:])
+    code, out = mut(root, "run", "M-404")
+    check("mutation run:不認得的編號 → exit 2", code == 2 and "M-404" in out, out)
+
+    # ---- 判不了的情況一律不能算成「被殺」
+    root = repo("mutation-baseline")
+    mut(root, "add", stdin=[ADD])
+    (root / "checks" / "test_new.py").write_text("raise SystemExit(1)\n")
+    code, out = mut(root, "run")
+    check("mutation run:沒套變異測試就紅(基線)→ exit 2,一條都不跑、不記成被殺",
+          code == 2 and "基線" in out and not listed(root)["M-001"].get("runs"), out)
+
+    root = repo("mutation-gone")
+    mut(root, "add", stdin=[ADD])
+    (root / "src" / "calc.py").write_bytes(PRODUCT.replace(b"return a + b", b"return b + a"))
+    code, out = mut(root, "run")
+    check("mutation run:要改的那段不見了(檔案改過)→ 判不了,exit 2,記成失效不是被殺",
+          code == 2 and last(root, "M-001").get("result") == "gone" and "M-001" not in found(root), out)
+
+    root = repo("mutation-full", test_only=False)
+    mut(root, "add", stdin=[CLAMP])
+    code, out = mut(root, "run")
+    check("mutation run:沒設 test_only → 退回跑整套(舊測試殺得掉這條),輸出講明",
+          code == 0 and last(root, "M-001").get("result") == "killed" and last(root, "M-001").get("tests") == "full"
+          and "整套" in out, out)
+    root = repo("mutation-notests")
+    (root / "checks" / "test_new.py").unlink()
+    mut(root, "add", stdin=[CLAMP])
+    code, out = mut(root, "run")
+    check("mutation run:本卡沒有新增或改過的測試檔 → 退回跑整套",
+          code == 0 and last(root, "M-001").get("tests") == "full", out)
+
+    # ---- 卡住與中斷
+    root = repo("mutation-hang")
+    mut(root, "add", stdin=[{"file": "src/calc.py", "find": "    return a + b", "replace": "    while True: pass", "title": "卡住"}])
+    started = time.monotonic()
+    code, out = mut(root, "run", env={"MUTATION_TIMEOUT": "3"})
+    check("mutation run:變異讓測試卡住 → 逾時當成被殺並標記,不會一直等;檔案照樣還原",
+          code == 0 and last(root, "M-001").get("result") == "killed" and last(root, "M-001").get("timed_out") is True
+          and time.monotonic() - started < 60 and (root / "src/calc.py").read_bytes() == PRODUCT, out)
+
+    root = repo("mutation-term")
+    mut(root, "add", stdin=[{"file": "src/calc.py", "find": "    return a + b", "title": "跑很久",
+                             "replace": "    import time; open('started', 'w').close(); time.sleep(60); return a + b"}])
+    proc = subprocess.Popen([script, spec, "run"], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    deadline = time.monotonic() + 30
+    while not (root / "started").exists() and time.monotonic() < deadline and proc.poll() is None:
+        time.sleep(0.1)
+    was_mutated = (root / "src/calc.py").read_bytes() != PRODUCT
+    proc.send_signal(signal.SIGTERM)
+    try:
+        proc.communicate(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+    check("mutation run:跑到一半被 SIGTERM → 產品檔還原、不記成被殺、exit 非零",
+          was_mutated and proc.returncode not in (0, None) and (root / "src/calc.py").read_bytes() == PRODUCT
+          and not listed(root)["M-001"].get("runs"), f"mutated={was_mutated} code={proc.returncode}")
+
+    # 連 finally 都沒機會跑(SIGKILL、記憶體不足)→ 備份留著。證據表要點名,下一次執行任何動作先還原
+    root = repo("mutation-crash")
+    mut(root, "add", stdin=[ADD])
+    backup = root / "specs/demo/evidence/.mutation-backup"
+    backup.mkdir()
+    (backup / "src%2Fcalc.py").write_bytes(PRODUCT)
+    (root / "src" / "calc.py").write_bytes(PRODUCT.replace(b"a + b", b"a - b"))
+    code, line, out = review_line(root)
+    check("dashboard:上次變異跑到一半被砍(備份還在)→ G9/10 不綠,點名產品檔可能還是改壞的",
+          code == 1 and "✘" in line and "中斷" in line and "mutation" in line, line)
+    code, out = mut(root, "list")
+    check("mutation:啟動時先把上次沒還原的檔還回去,並講出來",
+          (root / "src/calc.py").read_bytes() == PRODUCT and not backup.exists() and "還原" in out and "src/calc.py" in out, out)
+
+    # ---- try:召回考題用。一條、不登記、什麼都不寫
+    root = repo("mutation-try")
+    ev = root / "specs/demo/evidence"
+    snapshot = lambda: {str(p.relative_to(ev)): p.read_bytes() for p in ev.rglob("*") if p.is_file()}
+    before = snapshot()
+    codes = [mut(root, "try", stdin=item)[0] for item in (CLAMP, ADD, {**ADD, "find": "return a * b"})]
+    check("mutation try:存活 1 / 被殺 0 / 判不了 2;不登記、不收 finding、產品檔不變",
+          codes == [1, 0, 2] and snapshot() == before and (root / "src/calc.py").read_bytes() == PRODUCT, str(codes))
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-qm", "feat: demo"], cwd=root, check=True)
+    base = subprocess.run(["git", "rev-parse", "HEAD~1"], cwd=root, capture_output=True, text=True).stdout.strip()
+    code, out = mut(root, "try", stdin=CLAMP)
+    code_base, out_base = mut(root, "try", "--base", base, stdin=CLAMP)
+    check("mutation try --base:已經併進整合分支的樹算不出本卡的測試(退回整套);給分岔點就照樣只跑本卡的",
+          code == 0 and "整套" in out and code_base == 1 and "只跑本卡" in out_base, out + out_base)
+
+    # ---- 文件:審查者只開清單,不再自己注入、跑、還原
+    agents = GATES.parents[1] / "agents"
+    text = (agents / "code-adversary.md").read_text()
+    check("code-adversary.md:假綠類改成登記改壞清單(mutation … add),不再自己注入變異跑測試",
+          "scripts/gates/mutation" in text and "注入變異 → 跑測試" not in text and "不要自己" in text)
+    check("fix-reviewer.md:重現是變異清單的條目時,照跑那條指令(腳本自己套用、還原)",
+          "scripts/gates/mutation" in (agents / "fix-reviewer.md").read_text())
+
+
 def test_adversary_s7plus(tmp: pathlib.Path) -> None:
     """第二輪對抗審查抓到的 10 條 must_fix + 4 條 ask_user(人說全防)+ 3 條缺席類。每條當時都紅。"""
     sys.path.insert(0, str(GATES))
@@ -3607,6 +3877,7 @@ def test_recall_bench(tmp: pathlib.Path) -> None:
     # ---- 功能分支:實作有 bug 時派 G10,收三條 must_fix,修完才第一次 commit(跟真的流程一樣)
     sh("git", "checkout", "-q", "-b", "feat/demo")
     (root / "app.txt").write_text("bug\n")
+    (root / "lib.txt").write_text("keep\n")   # 沒有任何測試釘住它的內容(假綠);修正時 F002.sh 才補上
     (root / "tests").mkdir()
     (root / "tests" / "spec.sh").write_text("grep -q . app.txt\n")
     code, out = run_gate("findings", spec, "dispatched", "--gate", "G10", "--model", "fable", cwd=root)
@@ -3624,7 +3895,7 @@ def test_recall_bench(tmp: pathlib.Path) -> None:
     (root / "app.txt").write_text("fixed\n")
     (root / "tests" / "regression").mkdir()
     (root / "tests" / "regression" / "F001.sh").write_text("grep -q fixed app.txt\n")
-    (root / "tests" / "regression" / "F002.sh").write_text("grep -qx 'fixed' app.txt\n")
+    (root / "tests" / "regression" / "F002.sh").write_text("grep -qx 'fixed' app.txt && grep -qx keep lib.txt\n")
     (root / "tests" / "regression" / "F003.sh").write_text("true\n")
     sh("git", "add", "-A"); sh("git", "commit", "-qm", "feat: demo")
     sh("git", "checkout", "-q", "main"); sh("git", "merge", "-q", "--no-ff", "-m", "Merge demo", "feat/demo")
@@ -3681,10 +3952,15 @@ def test_recall_bench(tmp: pathlib.Path) -> None:
     fake = tmp / "fake-claude"
     fake.write_text(
         "#!/usr/bin/env python3\n"
-        "import json, pathlib, sys\n"
+        "import json, pathlib, re, subprocess, sys\n"
         "prompt = sys.argv[sys.argv.index('-p') + 1]\n"
         "found = [{'class': 'must_fix', 'title': '永遠紅', 'files': [], 'repro': 'false'}]\n"
         "if 'specs/demo/spec.yaml' in prompt and pathlib.Path('app.txt').read_text().startswith('bug'):\n"
+        # 測試假綠類:照 prompt 給的腳本路徑登記改壞清單,不列進 json、不自己跑
+        "    script = re.search(r'(/\\S+/scripts/gates/mutation) specs/demo/spec.yaml add', prompt).group(1)\n"
+        "    subprocess.run([script, 'specs/demo/spec.yaml', 'add'], check=True, capture_output=True, text=True, input=json.dumps([\n"
+        "        {'file': 'lib.txt', 'find': 'keep', 'replace': 'zzz', 'title': 'lib 沒人守'},\n"
+        "        {'file': 'app.txt', 'find': 'bug', 'replace': 'zzz', 'title': '修正時整段被改掉'}]))\n"
         "    pathlib.Path('tests/regression').mkdir(parents=True, exist_ok=True)\n"
         "    pathlib.Path('tests/regression/R1.sh').write_text('grep -q fixed app.txt\\n')\n"
         "    found.append({'class': 'must_fix', 'title': '沒修好', 'files': ['tests/regression/R1.sh'],\n"
@@ -3704,13 +3980,22 @@ def test_recall_bench(tmp: pathlib.Path) -> None:
                           capture_output=True, text=True, env={**os.environ, "RECALL_CLAUDE": str(fake)})
     res = json.loads(out_file.read_text()) if out_file.exists() else {"summary": {}, "results": []}
     s = res["summary"]
-    check("recall run:修正前紅、修正後綠才算命中;兩邊都紅的不算;validate 判不成立的題不計(1/2,假綠那題照計)",
-          s.get("hits") == 1 and s.get("known") == 2 and s.get("unvalidated") == 1, proc.stdout + proc.stderr + str(s))
+    verdicts = {v["title"]: v for r in res["results"] for v in r["verdicts"]}
+    check("recall run:修正前紅、修正後綠才算命中;兩邊都紅的不算;validate 判不成立的題不計(2/2,假綠那題照計)",
+          s.get("hits") == 2 and s.get("known") == 2 and s.get("unvalidated") == 1
+          and verdicts.get("沒修好", {}).get("hit") is True and verdicts.get("永遠紅", {}).get("hit") is False,
+          proc.stdout + proc.stderr + str(s))
+    lib, gone = verdicts.get("測試假綠:lib 沒人守", {}), verdicts.get("測試假綠:修正時整段被改掉", {})
+    check("recall run:審查者登記的改壞清單由 mutation try 判 —— 修正前存活(1)、修正後被殺(0)→ 命中",
+          lib.get("pre") == 1 and lib.get("post") == 0 and lib.get("hit") is True and " try --base " in lib.get("repro", ""),
+          json.dumps(lib, ensure_ascii=False)[:600])
+    check("recall run:改壞的那段在修正後不見了 → 判不準,不算命中(退出碼 2 不是存活)",
+          gone.get("pre") == 1 and gone.get("post") == 2 and gone.get("judgeable") is False and gone.get("hit") is False,
+          json.dumps(gone, ensure_ascii=False)[:600])
     check("recall run:負樣本上有一條 repro 會紅 → 誤擋;ask_user 不算",
           s.get("false_block_rate") == 1.0 and s.get("negatives") == 1, str(s))
-    verdicts = {v["title"]: v for r in res["results"] for v in r["verdicts"]}
     check("recall run:重現檔撞到修正後樹裡的同名檔、或列了卻不存在 → 判不準,不算命中(否則撞名那條會被誤算成命中)",
-          s.get("unjudgeable") == 2 and verdicts.get("撞名", {}).get("collided") == ["post:tests/regression/F003.sh"]
+          s.get("unjudgeable") == 3 and verdicts.get("撞名", {}).get("collided") == ["post:tests/regression/F003.sh"]
           and verdicts.get("缺檔", {}).get("missing") == ["tests/regression/recall-gone.sh"]
           and not verdicts["撞名"]["hit"], json.dumps(verdicts, ensure_ascii=False)[:600])
     # os.getcwd() 一律回實際路徑,子行程裡量不到 —— 要看傳給 git worktree add 與 cwd 的那個字串
@@ -3812,7 +4097,7 @@ def main() -> int:
                    test_test_review, test_loop, test_findings, test_smoke,
                    test_dashboard_gating_order, test_dashboard_approval_anchor_phases,
                    test_config_check, test_adversary_s7plus, test_risk_lanes, test_standing_decisions, test_release_checklist, test_dispatch,
-                   test_fewer_dispatch,
+                   test_fewer_dispatch, test_mutation,
                    test_cost_ledger,
                    test_recall_bench, test_escape):
             try:

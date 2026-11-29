@@ -34,7 +34,10 @@ def main(argv: list[str]) -> int:
     raw_models = (yaml.safe_load(path.read_text()) or {}).get("models")
     if problem := _config.models_problem(raw_models):
         gaps.append(f"models({problem})")
-    for key in ("runner", "lint", "test", "smoke", "integration_branch", "ci", "auto_push"):
+    cap = config.get("mutation_max")
+    if isinstance(cap, bool) or not isinstance(cap, int) or cap < 0:
+        gaps.append("mutation_max(要是非負整數)")
+    for key in ("runner", "lint", "test", "test_only", "mutation_max", "smoke", "integration_branch", "ci", "auto_push"):
         print(f"  {key:<20} {config.get(key)!r}")
     if isinstance(config.get("risk_paths"), dict):
         counts = " · ".join(f"{k} {len(v) if isinstance(v, list) else '?'}" for k, v in config["risk_paths"].items())
