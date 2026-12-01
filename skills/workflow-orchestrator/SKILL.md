@@ -11,7 +11,8 @@ description: 從一句需求到開好的 PR —— 規格撰寫(挑洞 + 隔離�
 ## 六條核心規則
 
 **1. 證據規則。** 每一句「這是對的」都必須跑得出來。AI 提出的問題必須附**可執行的重現**
-(會紅的測試 / 存活的變異 / 會命中的指令);跑不出來就自動作廢,不需要任何人裁決。
+(會紅的測試 / 會命中的指令);跑不出來就自動作廢,不需要任何人裁決。
+測試有沒有真的守住,由腳本拿審查者開的改壞清單逐條實跑(`scripts/gates/mutation`),不靠誰說。
 
 **2. 凍結規則。** 規格在人類批准後凍結,規格測試在 RED 後凍結。要改是**明確事件** ——
 退回重跑、重新擷取證據、留紀錄。不是偷偷改測試讓它變綠。
@@ -72,6 +73,8 @@ reachability:
   globs: ["App/**/*.swift"]      # G7 在哪裡找建構點
 lint: "swiftlint lint --quiet"   # 會接變更檔的路徑
 test: "./scripts/verify.sh"      # 沒設 = G4 失敗
+# test_only: "npx vitest run"    # 選填:只跑指定的測試檔(路徑接在後面)。變異清單逐條用它;沒設就每條跑整套 test
+# mutation_max: 20               # 選填:變異清單每卡最多幾條
 smoke: "./scripts/smoke.sh"      # 用真的入口跑一次;沒設 = S 失敗
 integration_branch: main
 auto_push: true                  # 全綠零待決 → 自動推功能分支 + 開 PR
@@ -382,7 +385,27 @@ runner log、錄影、截圖或產物)。缺 Scenario、缺 example、`ok:false`
 沒重現的 `must_fix` / `ask_user` / `overbuilt` **收不進去**;同一個重現換 id 重 add 也**收不進去**(計數會歸零)。
 `ask_user` 照審查者給的 `files:` 加 `--files`(bug 所在的產品檔);審查者沒給就用重現失敗時堆疊裡的產品檔,
 還是確定不了就不寫 —— **沒寫 = 當成命中 risk_paths**,一律要人決定。
-實跑重現:紅 → `set confirmed`;不紅 → `set void`。**停在 proposed 的 finding 算沒處理完**,擋 G9/10。然後分流:
+實跑重現:紅 → `set confirmed`;不紅 → `set void`。**停在 proposed 的 finding 算沒處理完**,擋 G9/10。
+
+**變異清單(測試假綠)**:`code-adversary` 不再自己注入變異跑測試,它只把「改壞哪裡」登記成清單
+(`mutation … add`,存在 `evidence/mutations.json`,每卡上限 `mutation_max` 條)。收完 finding 之後跑:
+
+```bash
+scripts/gates/mutation specs/{name}/spec.yaml run     # 逐條:套用 → 只跑本卡的測試 → 還原
+```
+
+- 被殺 = 有守住,不用管。**存活 = 腳本直接收成 confirmed 的 `must_fix`**(id 就是 `M-n`,不用你 `findings add`),照下表分流
+- 每條只跑本卡新增或改過的測試檔(`test_only` 指令);沒設 `test_only`、或本卡沒有測試檔就跑整套 `test`。
+  整套測試照舊在 G4 與 CI 跑,這裡不重複
+- 修法是**補一條殺得掉它的測試**(放 regression/),不是改產品程式。修完重跑 `mutation … run M-n`:被殺才算修好 ——
+  沒重跑、或重跑仍存活就記 `fixed` / `void`,證據表不認
+- 存活好幾條時**一次修完**:一次 `dispatch … S9c` 把全部交給 green-writer,修完逐條重跑,再派一次增量審查把這幾條全列進去 ——
+  不要一條派一次(`loop fix M-n` 照樣每條各記一次)
+- exit 2 = 判不了(沒套變異測試就紅 → 先讓測試指令是綠的;要改的那段不見了 → 記成「失效」,交給增量審查看那段 diff)
+- 清單有還沒跑的,G9/10 不算過。跑到一半被中斷,原檔留在 `evidence/.mutation-backup`,下次跑任何 `mutation` 動作會先還原
+- 存活的那條其實沒有測試殺得掉(改了行為不變)→ 照一般規則:修 2 次未果 parked,由人決定
+
+然後分流:
 
 | class | 然後 |
 |---|---|
@@ -605,6 +628,7 @@ lite 砍的是「證明測試有牙齒」和「第二個人讀規格」;**沒砍
   G9   spec-oracle     隔離,只憑規格寫驗收測試。**lite 車道不派**;full 只在金流 / 權限 / 不可逆資料
                        或 S4 有分歧時派,其他標「G9 未派(條件不符)」
   G10  code-adversary  每條主張附可執行的重現,分三類;效能四項(主執行緒 / N+1 / 無上限列表 / 沒取消)也在它清單上
+       mutation         審查者開的改壞清單由腳本逐條跑(只跑本卡的測試):存活 = must_fix。跑的部分不花 token
 
 **「每個 example 都有測試覆蓋」沒有獨立的關卡。** 由 spec-lint(每條 Scenario 必須有 examples)
 + traceability(每條 Scenario 必須有測試)+ test-review(每組 example 至少被一條測試引用值)
@@ -648,7 +672,7 @@ lite 砍的是「證明測試有牙齒」和「第二個人讀規格」;**沒砍
 |---|---|---|---|
 | `must_fix` | 違反某組 example | 一條會紅的測試 | 跑得紅 → 修;跑得綠 → 作廢 |
 | `must_fix` | 資安 / 架構違規(rules_files 的鐵則) | 一條會命中的指令 | 實際跑 |
-| `must_fix` | 測試假綠 | 一個存活的變異 | 實際注入跑一次 |
+| `must_fix` | 測試假綠 | 審查者只開改壞清單;腳本跑出存活的那條(`M-n`) | `mutation … run M-n`:存活 → 修(補測試);被殺 → 已解 |
 | `ask_user` | example 沒涵蓋的 bug、極端 edge case | 一條會紅的測試 + 問句 | 紅 → 問人;綠 → 作廢 |
 | `overbuilt` | 例子外的公開介面 / 抽象層 | 指名哪個介面沒有任何 example 用到 | 擋,拿掉 |
 
@@ -836,7 +860,8 @@ scripts/bench/recall run q.json --model fable --effort xhigh --setup "npm ci" --
 
 - 題目 = 歷史上 fixed 的 G10 must_fix,輸入是「修正前的樹 + 規格」;負樣本 = 派過 G10、零 must_fix 的乾淨卡
 - 判定全機械:審查者每條 must_fix 交一條 repro,問題存在時非零。在全新的修正前樹上非零、
-  修正後的樹上為零 → 命中;負樣本上非零 → 誤擋。測試假綠類的 repro 是「套變異後跑整套測試,仍綠就非零」
+  修正後的樹上為零 → 命中;負樣本上非零 → 誤擋。測試假綠類不交 repro:審查者登記改壞清單,
+  每一條由 `mutation … try` 在兩棵樹上各跑一次,修正前存活、修正後被殺 → 命中;任一邊判不了 → 判不準
 - validate 判不成立(踢出分母)只有兩種:回歸測試真的跑了、修正前卻綠;修正後的樹本身不綠。
   驗不了的 —— 測試假綠類、回歸測試放在 `specs/` 底下(不在測試套件裡)、修正後的樹找不到那個檔 —— 標 null,照計入
 - 一份輸入有多條已知 finding 時只數命中條數(上限 = 已知條數),不逐條對到是哪一條

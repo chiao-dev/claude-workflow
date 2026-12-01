@@ -99,7 +99,9 @@ Agent(subagent_type="code-adversary", description="G10 code-adversary {name}", p
 
 - 工作目錄與 base 分支(它自己跑 `git diff`)
 - 規格路徑
-- **測試指令**(它要實跑重現與變異)
+- **測試指令**(它要實跑重現)
+- **變異清單腳本的絕對路徑與規格路徑**:`<pipeline>/scripts/gates/mutation specs/{name}/spec.yaml add`。
+  它懷疑測試沒守住的地方只登記成清單,**不自己注入、不自己跑**;上限照腳本回報的(`mutation_max`,預設 20)
 - 專案鐵則與 Security Baseline(`pipeline.yaml` 的 `rules_files`)
 - **已知並已接受的取捨清單** —— 不列的話它會重提你已經決定接受的事
 - **已經 `accepted_risk` 的 ask_user** —— 同理
@@ -113,6 +115,9 @@ Agent(subagent_type="code-adversary", description="G10 code-adversary {name}", p
 
 收 finding:每條用 `scripts/gates/findings add --id --gate G10 --class --title --repro [--sc] [--question]`。
 沒重現的會被拒收 —— 那就是作廢,不用再問它。
+
+收完跑 `scripts/gates/mutation specs/{name}/spec.yaml run`:它登記的改壞清單逐條套用 → 只跑本卡的測試 → 還原。
+存活的那條腳本自己收成 confirmed 的 `must_fix`(id `M-n`),不用再 `findings add`;清單沒跑完 G9/10 不算過。
 
 ---
 
@@ -130,6 +135,8 @@ Agent(subagent_type="fix-reviewer", description="G10-fix fix-reviewer {name}", p
   的檔案路徑 —— 上次審過的樹(整張審查或上一段增量審查)到現在的 diff,讓它自己讀
 - 這段修正要解的 finding:id、標題、class、重現(一次修好幾條就全列)
 - 規格路徑、**測試指令**(它要實跑重現)
+- 修的是變異清單存活的那條(`M-n`)時:重現就是 `<pipeline>/scripts/gates/mutation specs/{name}/spec.yaml run M-n`,
+  給它絕對路徑;派之前你自己先跑一次,被殺才派(還存活就是沒修好,不用花這次派遣)
 
 派完立刻 `scripts/gates/findings specs/{name}/spec.yaml dispatched --gate G10-fix --finding F-n[,F-m] --model <dispatch 印的>`。
 例外:它點名了「無關改動」—— 那不是修正,**這次不記**;拿掉無關改動後重新 `fix-diff` 再派,或整張重派 G10。

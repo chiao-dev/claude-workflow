@@ -305,15 +305,16 @@ def in_flight_specs(root: pathlib.Path, branch: str | None = None) -> list[pathl
     return [path for path in specs if str(path.relative_to(root)) in own]
 
 
-def own_changes(root: pathlib.Path, branch: str | None = None) -> set[str] | None:
-    """本卡自己動過的 specs/ 底下的檔(相對 worktree 根):整合分支的 merge-base → 工作樹,含還沒 commit、還沒 add 的。
-    找不到整合分支、或算不出 merge-base → None。"""
-    ref = landing_ref(root, branch)
-    mb = _git_out(root, "merge-base", "HEAD", ref) if ref else None
+def own_changes(root: pathlib.Path, branch: str | None = None, scope: str = "specs",
+                since: str | None = None) -> set[str] | None:
+    """本卡自己動過的檔(相對 worktree 根,預設只看 specs/):整合分支的 merge-base → 工作樹,含還沒 commit、還沒 add 的。
+    找不到整合分支、或算不出 merge-base → None。since 直接給起點(已經併進整合分支的樹算不出 merge-base 時用)。"""
+    ref = None if since else landing_ref(root, branch)
+    mb = since or (_git_out(root, "merge-base", "HEAD", ref) if ref else None)
     if not mb:
         return None
-    changed = _git_out(root, "diff", "--name-only", "--no-renames", mb.strip(), "--", "specs")
-    untracked = _git_out(root, "ls-files", "--others", "--exclude-standard", "--", "specs")
+    changed = _git_out(root, "diff", "--name-only", "--no-renames", mb.strip(), "--", scope)
+    untracked = _git_out(root, "ls-files", "--others", "--exclude-standard", "--", scope)
     if changed is None or untracked is None:
         return None
     return set(changed.splitlines()) | set(untracked.splitlines())

@@ -17,6 +17,7 @@ S8  實作 GREEN        green-writer:只做 examples 涵蓋的事;交回前自�
 S9a 腳本關卡 G0–G7
 S9b smoke             真的入口跑一次;沒過不派審查
 S9c 付費審查 G9/G10   三類分流:must_fix / ask_user / overbuilt;G9 有理由才派;loop 腳本數次數
+                      測試假綠:審查者只開改壞清單,mutation 腳本逐條跑,存活的直接是 must_fix
 S9d pre-commit 證據表  候選快照已 stage 才能 commit;絕不自動推
 S10 commit
 S10½ delivery 證據表   批准快照已 commit 且乾淨才可推
