@@ -16,3 +16,4 @@ __pycache__/
 
 # mutate 跑到一半被砍時的備份
 scripts/gates/tests/.mutate-backup/
+graphify-out/
