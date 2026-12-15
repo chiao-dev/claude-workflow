@@ -29,6 +29,7 @@ commit 後必須再跑一次沒有此旗標的 delivery dashboard，確認 HEAD 
 from __future__ import annotations
 
 import datetime
+import hashlib
 import html
 import json
 import pathlib
@@ -470,6 +471,10 @@ def main(argv: list[str]) -> int:
 
     # G4 測試 —— 沒設定指令就是失敗。證據表不能宣稱「綠」而沒有人跑過。
     test_cmd = config.get("test")
+    # 裁決用的工作樹指紋在 G4 開跑前取(改造方案 3.1):G4 快取以它為鍵;G4 期間樹若變了,
+    # 結尾的 latest_tree 比對會讓 smoke、審查、沿用的 G4 一起 fail closed,新跑的也不寫快取。
+    current_tree = tree_fingerprint(root)
+    g4_key = g4_cache = None
     if not test_cmd:
         gates.append({"id": "G4", "what": "測試實作後是綠的", "ok": False,
                       "note": "specs/pipeline.yaml 沒設 test"})
@@ -479,9 +484,25 @@ def main(argv: list[str]) -> int:
                     "沒設 test 指令的話,GREEN 仍然只是「AI 說 OK」—— 那正是這條線要消滅的東西。",
         })
     else:
-        ok, out = run(test_cmd.split(), root)
-        gates.append({"id": "G4", "what": "測試實作後是綠的", "ok": ok,
-                      "note": "全綠" if ok else (out.strip().splitlines() or ["失敗,沒有輸出"])[-1][:60]})
+        # 改造方案 3.1:同一棵樹綠過就沿用。每輪 pre-commit → commit → delivery 內容相同,
+        # G4 卻再跑一次完整測試(大專案 8–10 分鐘,還佔著全機的建置鎖)。只快取綠,紅的一律重跑。
+        # 鍵含 dashboard 自己的雜湊:腳本一改就全部失效。檔放 git 目錄,不進 commit、不進 evidence。
+        # ponytail: 指紋不含 gitignore 的檔(例如本機 secrets 設定),改那些不會讓快取失效;出過事再加進鍵
+        g4_key = hashlib.sha256("\0".join(
+            [current_tree, test_cmd, hashlib.sha256(pathlib.Path(__file__).read_bytes()).hexdigest()]).encode()).hexdigest()
+        git_path = git(root, "rev-parse", "--git-path", "g4-cache.json").strip()
+        g4_cache = root / git_path if git_path else None
+        try:
+            cached = (read_json(g4_cache) if g4_cache else None) or {}
+        except ValueError:
+            cached = {}
+        if cached.get("key") == g4_key:
+            gates.append({"id": "G4", "what": "測試實作後是綠的", "ok": True, "cached": True,
+                          "note": f"全綠(沿用 {cached.get('at')} 的結果)"})
+        else:
+            ok, out = run(test_cmd.split(), root)
+            gates.append({"id": "G4", "what": "測試實作後是綠的", "ok": ok,
+                          "note": "全綠" if ok else (out.strip().splitlines() or ["失敗,沒有輸出"])[-1][:60]})
 
     red = read_json(ev / "red.json")
     if red:
@@ -541,8 +562,7 @@ def main(argv: list[str]) -> int:
         print("自檢:G3、G4、G7 都過 —— 可以交回" if passed else "自檢:沒過 —— 修好再交回(這支沒寫任何證據)")
         return 0 if passed else 1
 
-    # smoke —— 功能不對其他免談。證據要新鮮:工作樹指紋對不上就是過期。
-    current_tree = tree_fingerprint(root)
+    # smoke —— 功能不對其他免談。證據要新鮮:工作樹指紋(G4 前取的 current_tree)對不上就是過期。
     candidate_index_tree = None
     if pre_commit:
         try:
@@ -798,13 +818,17 @@ def main(argv: list[str]) -> int:
     # 前面逐關判斷可能要花時間；在產出裁決前再確認一次，避免工作樹在第一次取樣後改變，
     # 卻讓舊 smoke 與審查指紋一起被當成目前狀態。輸出 evidence 本身不在指紋內。
     latest_tree = tree_fingerprint(root)
+    g4 = next((g for g in gates if g["id"] == "G4"), {})
     if latest_tree != current_tree:
         for gate in gates:
-            if gate["id"] in ("S", "G9/10") and gate["ok"]:
+            if (gate["id"] in ("S", "G9/10") or gate.get("cached")) and gate["ok"]:
                 gate["ok"] = False
                 gate["note"] = "證據過期(dashboard 執行期間工作樹變了)"
                 if gate["id"] == "G9/10":
                     review_state = "stale"
+    elif g4.get("ok") and not g4.get("cached") and g4_cache is not None:
+        # 測試跑完樹沒變,這個綠才確定屬於 current_tree
+        write_json(g4_cache, {"key": g4_key, "at": datetime.datetime.now().strftime("%m-%d %H:%M")})
     if pre_commit:
         try:
             latest_index_tree = index_fingerprint(root)
@@ -860,6 +884,7 @@ def main(argv: list[str]) -> int:
         "trigger": trigger,
         "gates": {g["id"]: g["ok"] and "waiver" not in g for g in gates},   # 豁免的關記沒過:它確實擋了
         "waivers": applied_waivers,
+        "cached": [g["id"] for g in gates if g.get("cached")],   # 改造方案 3.1:沿用了哪些關,看命中率用
         "review_state": review_state,
         "attention": [a["tag"] for a in attention],
         "review": findings.get("summary") or {},
