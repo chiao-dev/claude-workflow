@@ -185,7 +185,9 @@ smoke 沒有的專案要在這裡**一起寫出來**(通常是一支 `scripts/sm
 3. **跑 `scripts/gates/scan-siblings`** —— 列出所有 worktree 在飛的能力。
    同名能力會預警。在飛只算**每個 worktree 自己改過、還沒落地**的規格(merge-base 之後動過,或還沒 commit);
    判定前先 `git fetch` 整合分支。每個 worktree 都帶著別張卡的規格副本,那些不算。
-4. `specs/{name}/` 已存在 → 問要從哪一階段續跑
+4. `specs/{name}/` 已存在 → 問要從哪一階段續跑。
+   **例外:args 是 `--resume {name} {站} {worktree}`**(`handoff` 開的背景 session)→ 不問、不跑 S1–S2,
+   `cd` 進那個 worktree,從 `status.json` 與 `evidence/` 接那一站,前一段的對話不在這裡
 
 ### S2 Worktree
 
@@ -273,6 +275,8 @@ G9 要不要派看這筆(見 S9c):任一輪有分歧就派;沒記等於有分歧
    防「你批准的和機器建的不是同一件事」
 3. `scripts/gates/spec-lint` 必須 PASS
 4. hash 凍結 → `specs/{name}/evidence/spec.hash`
+5. **斷點** → `scripts/gates/handoff specs/{name}/spec.yaml S7`,見「context 紀律」。
+   `/workflow:spec`(args 帶 `--only-spec`)停在這裡,不接手
 
 ### S7 測試 RED
 
@@ -324,6 +328,7 @@ G9 要不要派看這筆(見 S9c):任一輪有分歧就派;沒記等於有分歧
    一條測試一件事、case 名稱讀得出 given/when/then。它沒有寫檔工具:回傳的 JSON 由你原樣存成 `evidence/test-review.agent.json`
 3. 再跑一次 `test-review`(不帶 `--mechanical-only`)→ PASS 才 hash 凍結測試檔
 4. 有問題 → 退回 S7 改測試,**重新擷取 RED**(改過的測試沒有 RED 證據)
+5. 凍結了 → **斷點**:`scripts/gates/handoff specs/{name}/spec.yaml S8`
 
 `test-review.json` 會記下每個測試檔的指紋;dashboard 的 G2b 確認「審過的」和「凍結的」是同一批檔。
 
@@ -336,6 +341,7 @@ G9 要不要派看這筆(見 S9c):任一輪有分歧就派;沒記等於有分歧
 先 `git add` 自己改的檔,G3 lint、G4 測試、G7 可達性都過才交回;回報要附這支的輸出。
 這三關歷史上共擋 75 次,每次都多一輪完整證據表。`--self-check` 什麼都不寫,不算一次證據表。
 交回後你照樣跑 G0–G7 + smoke —— 自檢是讓它少交回幾次,不是取代關卡。
+它交回、自檢輸出附上了 → **斷點**:`scripts/gates/handoff specs/{name}/spec.yaml S9`,G0–G7 + smoke 由 S9 那段跑。
 
 **為什麼敢外派:** 凍結規則把它圍住了。它最壞能做的是動規格或規格測試(G1/G2 擋)、
 卡住(它回報)、寫出醜的 code(lint + 對抗審查咬)—— 失敗模式有界而且偵測得到。
@@ -812,11 +818,15 @@ S7 → `red-capture`(lite 是 `test-review --mechanical-only`);S8 → G0–G7 + 
 1. **不 `Read` 圖片。** 截圖的判定已經在 `smoke-results.json` 裡(每條 SC 的 `ok`);
    要「看一眼確認」的衝動就是那 64%。給人看 → 證據表 / PR 留言掛路徑。真的非看不可(smoke 判定
    和規格對不上、要決定 ask_user)→ 只讀那一張,讀完立刻寫下結論,不要再讀第二次。
-2. **階段換 session。** 這條 pipeline 天生有斷點,`evidence/` 就是交接格式:
-   S6 定稿(`spec.approved.yaml` + `spec.hash`)、S7½ 凍結(`tests.hash` + `test-review.json`)、
-   S8 全綠、S9 進審查。到斷點就結束 session,下一段從 `status.json` 和 `evidence/` 接手,
-   不帶前一段的對話。cache 讀成本 ∝ 回合數 × 平均 context,context 線性成長 → 總費用約 n²;
-   一張卡分四段,這塊大致降到四分之一。
+2. **斷點換 session —— 跑 `handoff`,不是自律。** `evidence/` 就是交接格式:
+   S6 定稿 → S7、S7½ 凍結 → S8、S8 交回 → S9,各跑一次 `scripts/gates/handoff specs/{name}/spec.yaml <下一站>`。
+   它從主 checkout 開一個背景 session(`claude --bg`,auto 權限)帶 `--resume` 接下一站,印一行 id 就結束。
+   **印出那一行之後這個 session 不再做任何事** —— 同一張卡兩個 session 一起動,誰的證據都不可信。
+   開不起來(退出 1)→ 它已經把手動指令印出來、狀態寫成等人,照原話轉告 chiao 就停。
+   S9 裡的修正迴圈不拆:從中途接手要記的東西太多,不值得。
+   為什麼要腳本:這條九月就寫成建議,之後最長的一個 session 仍跨了約 30 張卡、吃掉全部 cache 讀的 43%。
+   用歷史 session 模擬在這幾個點歸零,orchestrator 的 cache 讀約省 28%(11 月起的 18 個 session)。
+   背景 session 做完不會自己結束:`handoff` 每次停掉更早的,`cleanup` 收尾全停。進度用 `claude attach <id>` 看。
 
 ## 命中率:哪道關值得留
 
@@ -918,7 +928,8 @@ scripts/bench/recall run q.json --model fable --effort xhigh --setup "npm ci" --
 | CI 紅了丟給人看 | orchestrator 自己拉 log 分「環境差異 / 本機證據不可信」;人只看 parked |
 | 用 smoke 之前的截圖當畫面證據 | 證據要新鮮:工作樹指紋對不上就是過期;畫面證據只認 smoke.json 記的截圖 |
 | `Read` 截圖「看一眼確認」 | 判定在 smoke-results.json;圖片進 context 每回合重讀,是帳單的大頭。掛路徑給人看 |
-| 一張卡從 S1 跑到 S13 同一個 session | 到 S6 / S7½ / S8 / S9 斷點就換 session,從 `evidence/` 接手 |
+| 一張卡從 S1 跑到 S13 同一個 session | S6 / S7½ / S8 斷點跑 `handoff`,印完那一行就停 |
+| `handoff` 之後「順手」再跑一關 | 新 session 已經在動同一張卡;兩邊一起寫證據,誰的都不可信 |
 | 零 finding 就不記 `findings dispatched` | 「沒派」和「派了沒事」在證據上必須分得出來 |
 | parked 之後 `loop resolved` 解除 | 只有 `loop decided`(人的決定)能解除 |
 | 關卡卡住就自己「代批」照現狀 | 只有 chiao 的明確指示能 `loop waive`(附原話);commit 帶 `Waived:`,不寫「代批」 |
@@ -956,6 +967,7 @@ scripts/bench/recall run q.json --model fable --effort xhigh --setup "npm ci" --
 - `commands/workflow/init.md` —— S0 問卷
 - `scripts/gates/runs --yield` —— 哪道關擋過東西、擋了幾次;跑過 ≥5 次從沒擋過的會被點名
 - `scripts/gates/runs --cost` —— 每張卡、每一站的 token 數,與花了多久、等人多久
+- `scripts/gates/handoff` —— 斷點換 session:背景開下一段,`claude attach <id>` 看進度
 - `scripts/bench/recall` —— 召回考題:換審查設定前後的召回率與誤擋率
 - `commands/workflow/escape.md` + `scripts/gates/escape` —— 漏網回填:上線後發現的 bug 一句話登記
 - `eli5` skill —— S5 的說明頁

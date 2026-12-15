@@ -950,6 +950,92 @@ def test_in_flight_and_cleanup(tmp: pathlib.Path) -> None:
           code == 0 and not spare.exists() and all(p.is_dir() for p in (dirty, new, old)), out[:600])
 
 
+def test_handoff(tmp: pathlib.Path) -> None:
+    """改造方案 2.5:斷點換 session。實測 `claude --bg` 在沒信任的目錄直接拒絕,卡的 worktree 都不在信任清單裡,
+    所以一定要從主 checkout 開;背景 session 做完不會自己結束,要有人停。claude 用替身,記下每次被叫的參數與目錄。"""
+    base = tmp / "handoff"
+    log = base / "claude.log"
+    fake = base / "fake-claude"
+    base.mkdir()
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, pathlib, sys\n"
+        f"log = pathlib.Path({str(log)!r})\n"
+        "n = len(log.read_text().splitlines()) if log.exists() else 0\n"
+        "with log.open('a') as f: f.write(json.dumps({'args': sys.argv[1:], 'cwd': os.getcwd()}) + '\\n')\n"
+        "if os.environ.get('FAKE_FAIL'): print('Workspace not trusted.', file=sys.stderr); sys.exit(1)\n"
+        "if sys.argv[1] == '--bg': print(f'backgrounded · {n:08x} · x')\n")
+    fake.chmod(0o755)
+
+    def g(cwd: pathlib.Path, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+
+    def handoff(*args: str, fail: bool = False, cwd: pathlib.Path) -> tuple[int, str]:
+        env = {**os.environ, "HANDOFF_CLAUDE": str(fake)}
+        if fail:
+            env["FAKE_FAIL"] = "1"
+        proc = subprocess.run([str(GATES / "handoff"), *args], cwd=cwd, capture_output=True, text=True, env=env)
+        return proc.returncode, proc.stdout + proc.stderr
+
+    def calls() -> list[dict]:
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    remote = base / "origin.git"
+    remote.mkdir()
+    g(remote, "init", "-q", "--bare", "-b", "main")
+    root = make_repo(base)
+    commit_base(root)
+    g(root, "remote", "add", "origin", str(remote))
+    g(root, "push", "-q", "origin", "main")
+    wt = base / "zeta"                                          # 照 S2 的慣例:worktree 名 = 卡名
+    g(root, "worktree", "add", "-q", "-b", "feat/zeta", str(wt), "main")
+    spec = wt / "specs" / "zeta" / "spec.yaml"
+    spec.parent.mkdir(parents=True)
+    spec.write_text(VALID_SPEC.lstrip().replace("name: demo", "name: zeta"))
+    ev = spec.parent / "evidence"
+
+    code, out = handoff(str(spec), "S8", cwd=wt)
+    first = calls()[0] if calls() else {}
+    status = json.loads((ev / "status.json").read_text()) if (ev / "status.json").exists() else {}
+    check("handoff:從主 checkout 開背景 session(worktree 沒信任),auto 權限,帶 --resume 卡名、站、worktree",
+          code == 0 and first.get("cwd") == str(root.resolve())
+          and first.get("args", [])[:5] == ["--bg", "--name", "zeta S8", "--permission-mode", "auto"]
+          and first["args"][-1] == f"/workflow --resume zeta S8 {wt.resolve()}", out + json.dumps(first))
+    check("handoff:印一行告訴人怎麼看進度;狀態寫成新的那站、不是在等人(看板直接看得到 id)",
+          "claude attach 00000000" in out and status.get("stage") == "S8" and status.get("blocked_on") is None
+          and "00000000" in status.get("label", ""), out + json.dumps(status, ensure_ascii=False))
+
+    handoff(str(spec), "S9", cwd=wt)
+    handoff(str(spec), "S9", cwd=wt)
+    ledger = json.loads((ev / "handoff.json").read_text())
+    stops = [c["args"][1] for c in calls() if c["args"][0] == "stop"]
+    check("handoff:背景 session 不會自己結束 → 每次接手停掉更早的,同一張卡最多留兩個(交棒的 + 新的)",
+          [s["id"] for s in ledger["sessions"]] == ["00000001", "00000002"] and stops == ["00000000"],
+          json.dumps(ledger) + str(stops))
+
+    code, out = handoff(str(spec), "S9", fail=True, cwd=wt)
+    status = json.loads((ev / "status.json").read_text())
+    check("handoff 開不起來 → 退出 1、印手動指令、狀態寫成等人(不會無聲卡住),紀錄不動",
+          code == 1 and "Workspace not trusted" in out and f'claude "/workflow --resume zeta S9 {wt.resolve()}"' in out
+          and status.get("blocked_on") == "human"
+          and json.loads((ev / "handoff.json").read_text()) == ledger, out + json.dumps(status, ensure_ascii=False))
+    code, out = handoff(str(spec), "S10", cwd=wt)
+    check("handoff 只接 S7 / S8 / S9", code == 2, out[:200])
+
+    g(wt, "add", "-A")
+    g(wt, "commit", "-qm", "zeta")                              # 紀錄在 evidence/ 底下,跟著卡的 commit 進去
+    g(wt, "push", "-q", "origin", "feat/zeta")
+    g(root, "merge", "-q", "--no-ff", "-m", "merge zeta", "feat/zeta")
+    g(root, "push", "-q", "origin", "main")
+    log.unlink()
+    proc = subprocess.run([str(GATES / "cleanup"), str(spec)], cwd=root, capture_output=True, text=True,
+                          env={**os.environ, "HANDOFF_CLAUDE": str(fake)})
+    stops = sorted(c["args"][1] for c in calls() if c["args"][0] == "stop")
+    check("cleanup:刪 worktree 前停掉這張卡留下的背景 session(紀錄會跟著 worktree 一起刪)",
+          proc.returncode == 0 and not wt.exists() and stops == ["00000001", "00000002"],
+          proc.stdout + proc.stderr + str(stops))
+
+
 # ---------------------------------------------------------------- dashboard
 
 def test_dashboard_requires_verification(tmp: pathlib.Path) -> None:
@@ -4092,7 +4178,7 @@ def main() -> int:
         for fn in (test_spec_lint, test_spec_size_warning, test_spec_lint_allow_vague,
                    test_freeze_check, test_red_capture, test_red_capture_vitest,
                    test_traceability, test_spec_diff,
-                   test_dashboard_requires_verification, test_in_flight_and_cleanup,
+                   test_dashboard_requires_verification, test_in_flight_and_cleanup, test_handoff,
                    test_reachability, test_reachability_hardening,
                    test_test_review, test_loop, test_findings, test_smoke,
                    test_dashboard_gating_order, test_dashboard_approval_anchor_phases,
