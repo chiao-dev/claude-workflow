@@ -620,7 +620,9 @@ lite 砍的是「證明測試有牙齒」和「第二個人讀規格」;**沒砍
   G4  測試             跑 `specs/pipeline.yaml` 的 `test` 指令。
                        **沒設定 = 失敗,不是跳過** —— 「沒有人檢查」和「檢查通過」
                        是兩件完全不同的事。沒有這一關,RED 證據只證明實作前是紅的,
-                       不證明實作後是綠的,GREEN 就還是「AI 說 OK」
+                       不證明實作後是綠的,GREEN 就還是「AI 說 OK」。
+                       同一棵樹(工作樹指紋)綠過就沿用,note 標「沿用」—— pre-commit → commit →
+                       delivery 不再重跑一次。只快取綠;快取在 git 目錄,不要碰它
   G5  red-capture      6a/6b:六類 + 三方對帳。6c 明列 deferred,**不是豁免**。**lite 車道不要求**
   G6  traceability     6a/6b Scenario ↔ RED 測試雙向;6c 明列交 S9b
   G7  可達性           新增的型別有沒有人建構它。**lite 車道不要求**

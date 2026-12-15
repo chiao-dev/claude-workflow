@@ -3185,6 +3185,60 @@ def test_dispatch(tmp: pathlib.Path) -> None:
           "⚠ 升級率 40%" in full_line and "⚠" not in lite_line and "G10 ·" not in out, out[-600:])
 
 
+def test_g4_cache(tmp: pathlib.Path) -> None:
+    """改造方案 3.1:同一棵樹綠過的 G4 沿用,不再跑一次完整測試(pre-commit → commit → delivery 是同一棵樹)。
+    只快取綠;樹一變就重跑;測試跑到一半改了樹不寫;--self-check 不寫。"""
+    ext = tmp / "g4-ext"
+    ext.mkdir()
+    count, fail, mutate = ext / "count", ext / "fail", ext / "mutate"
+    (ext / "t.sh").write_text(f'echo x >> {count}\n[ -e {mutate} ] && echo y >> src/Thing.ext\n[ ! -e {fail} ]\n')
+    root = make_repo(tmp / "g4-cache")
+    freeze(root)
+    (root / "specs" / "pipeline.yaml").write_text(f'runner: swift-testing\nlint: "true"\ntest: "sh {ext}/t.sh"\nreachability:\n  globs: ["App/**/*.swift"]\n')
+    (root / "src").mkdir()
+    (root / "src" / "Thing.ext").write_text("x\n")
+    commit_base(root)
+    cache = root / ".git" / "g4-cache.json"
+    runs = lambda: count.read_text().count("x") if count.exists() else 0
+    spec = "specs/demo/spec.yaml"
+
+    def g4(*flags: str) -> dict:
+        run_gate("dashboard", spec, *flags, cwd=root)
+        return next(g for g in json.loads((root / "specs/demo/evidence/dashboard.json").read_text())["gates"]
+                    if g["id"] == "G4")
+
+    first = g4("--pre-commit")
+    check("G4 快取:第一次照跑、綠了寫快取", runs() == 1 and first["ok"] and cache.exists(), f"{runs()} {first}")
+    subprocess.run(["git", "add", "-A"], cwd=root, check=True)
+    subprocess.run(["git", "commit", "-qm", "card"], cwd=root, check=True)
+    again = g4()
+    last = json.loads((root / "specs/_yield.jsonl").read_text().splitlines()[-1])
+    check("G4 快取:commit 後 delivery 同一棵樹 → 不再跑測試、note 標沿用、_yield 記 cached",
+          runs() == 1 and again["ok"] and "沿用" in again["note"] and last.get("cached") == ["G4"],
+          f"{runs()} {again} {last.get('cached')}")
+
+    (root / "src" / "Thing.ext").write_text("changed\n")
+    changed = g4()
+    check("G4 快取:樹變了 → 重跑", runs() == 2 and "沿用" not in changed["note"], f"{runs()} {changed}")
+
+    fail.touch()
+    (root / "src" / "Thing.ext").write_text("red\n")
+    g4()
+    red = g4()
+    check("G4 快取:紅的不快取,同一棵樹再跑一次照跑", runs() == 4 and not red["ok"], f"{runs()} {red}")
+    fail.unlink()
+
+    cache.unlink(missing_ok=True)
+    (root / "src" / "Thing.ext").write_text("self\n")
+    code, out = run_gate("dashboard", spec, "--self-check", cwd=root)
+    check("G4 快取:--self-check 綠了也不寫快取", code == 0 and not cache.exists(), out)
+
+    mutate.touch()
+    (root / "src" / "Thing.ext").write_text("mutate\n")
+    mutated = g4()
+    check("G4 快取:測試跑到一半改了樹 → 不寫快取", mutated["ok"] and not cache.exists(), f"{mutated} {cache.exists()}")
+
+
 # ---------------------------------------------------------------- 對抗審查(S7 以後改版)的回歸
 
 def test_fewer_dispatch(tmp: pathlib.Path) -> None:
@@ -4183,7 +4237,7 @@ def main() -> int:
                    test_test_review, test_loop, test_findings, test_smoke,
                    test_dashboard_gating_order, test_dashboard_approval_anchor_phases,
                    test_config_check, test_adversary_s7plus, test_risk_lanes, test_standing_decisions, test_release_checklist, test_dispatch,
-                   test_fewer_dispatch, test_mutation,
+                   test_fewer_dispatch, test_g4_cache, test_mutation,
                    test_cost_ledger,
                    test_recall_bench, test_escape):
             try:
