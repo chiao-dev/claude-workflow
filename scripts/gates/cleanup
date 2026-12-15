@@ -63,6 +63,12 @@ def verdict(wt: dict, ref: str | None) -> tuple[bool, str]:
 
 def remove(main: pathlib.Path, wt: dict, ref: str) -> str:
     """刪 worktree;分支的 commit 都在 ref 裡才刪分支。回傳結果的一句話。"""
+    # 斷點接手開的背景 session 做完不會自己結束;紀錄跟著 worktree 一起刪,所以先停。
+    # 只看這張卡自己的(worktree 名 = 卡名):worktree 裡也有別張卡已合併的舊紀錄,逐一 stop 很慢又沒意義
+    spec = wt["path"] / "specs" / wt["path"].name / "spec.yaml"
+    if (spec.parent / "evidence" / "handoff.json").is_file():
+        subprocess.run([str(pathlib.Path(__file__).parent / "handoff"), str(spec), "--stop-all"],
+                       capture_output=True, text=True)
     gone = git(main, "worktree", "remove", str(wt["path"]))
     if gone.returncode != 0:
         return f"✘ {wt['path']} 沒刪掉:{gone.stderr.strip()[:160]}"

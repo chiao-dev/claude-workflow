@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""handoff — 斷點換 session:在背景開一個新的 session 接下一段(改造方案 2.5)。
+
+  handoff <spec.yaml> <S7|S8|S9>     開背景 session 從那一站接手;印一行就結束
+  handoff <spec.yaml> --stop-all     停掉這張卡開過的背景 session(cleanup 用)
+
+為什麼:cache 讀成本 ∝ 回合數 × 平均 context,一個 session 從 S6 跑到 S9,後段每回合都在重讀前段。
+用歷史 session 模擬「在斷點歸零」,orchestrator 的 cache 讀約省 28%。原本這條是 SKILL.md 的建議,
+九月寫進去之後最長的一個 session 仍跨了約 30 張卡 —— 建議不會被照做,所以改成腳本。
+
+背景 session 一律從**主 checkout** 啟動:那裡是信任過的目錄,卡的 worktree 不是(`claude --bg` 在沒信任的
+目錄直接拒絕)。新 session 收到 `/workflow --resume <卡> <站> <worktree>`,S1 看到就不問,cd 進 worktree 接手。
+
+開過的 session id 記在 evidence/handoff.json(status.json 每次被 dashboard 整份重寫,放那裡會不見)。
+背景 session 做完不會自己結束,會一直掛著 idle:每次接手順便停掉更早的,同一張卡最多留兩個
+(剛交棒的那個 + 新的);cleanup 收尾時全停。
+
+開不起來(CLI 出錯、目錄沒信任)→ 印手動指令、狀態寫成等人,退出 1。不會無聲卡住。
+
+$HANDOFF_CLAUDE 可換掉 claude(測試用)。
+退出碼: 0 已接手 / 停完 · 1 開不起來 · 2 用法錯
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import os
+import pathlib
+import re
+import subprocess
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+from _common import evidence_dir, read_json, repo_root, write_json, write_status  # noqa: E402
+
+STAGES = ("S7", "S8", "S9")
+
+
+def claude(*args: str, cwd: pathlib.Path) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run([os.environ.get("HANDOFF_CLAUDE", "claude"), *args], cwd=cwd,
+                              capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return subprocess.CompletedProcess(args, 127, "", str(exc))
+
+
+def main_checkout(root: pathlib.Path) -> pathlib.Path:
+    out = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                         cwd=root, capture_output=True, text=True)
+    return pathlib.Path(out.stdout.strip()).parent if out.returncode == 0 else root
+
+
+def stop(ids: list[str], cwd: pathlib.Path) -> None:
+    for sid in ids:
+        claude("stop", sid, cwd=cwd)   # 已經停了 / 不存在都無所謂
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 2 or (argv[1] not in STAGES and argv[1] != "--stop-all"):
+        print(__doc__)
+        return 2
+    spec_path = pathlib.Path(argv[0]).resolve()
+    if not spec_path.is_file():
+        print(f"✘ 找不到規格 {argv[0]}")
+        return 2
+    name = spec_path.parent.name
+    worktree = repo_root(spec_path.parent)
+    home = main_checkout(worktree)
+    ledger = evidence_dir(spec_path) / "handoff.json"
+    try:
+        sessions = (read_json(ledger) or {}).get("sessions") or []
+    except (ValueError, AttributeError):
+        sessions = []
+
+    if argv[1] == "--stop-all":
+        stop([s["id"] for s in sessions], home)
+        print(f"  停掉 {len(sessions)} 個背景 session" if sessions else "  沒有開過背景 session")
+        return 0
+
+    stage = argv[1]
+    prompt = f"/workflow --resume {name} {stage} {worktree}"
+    proc = claude("--bg", "--name", f"{name} {stage}", "--permission-mode", "auto", prompt, cwd=home)
+    found = re.search(r"backgrounded\s*·\s*([0-9a-f]{6,})", proc.stdout)
+    if proc.returncode != 0 or not found:
+        why = (proc.stderr or proc.stdout).strip().splitlines()[-1:] or ["沒有輸出"]
+        write_status(spec_path, stage, f"斷點:背景接手失敗,等你開新 session 接 {stage}", "human")
+        print(f"✘ 背景接手失敗({why[0][:120]})")
+        print(f"  手動接手:cd {home} && claude \"{prompt}\"")
+        return 1
+
+    sid = found.group(1)
+    stop([s["id"] for s in sessions[:-1]], home)   # 留最後一個(通常就是正在交棒的這個 session)
+    now = datetime.datetime.now().astimezone().isoformat(timespec="seconds")
+    write_json(ledger, {"sessions": sessions[-1:] + [{"id": sid, "stage": stage, "at": now}]})
+    write_status(spec_path, stage, f"背景接手中:{sid}", None)
+    print(f"■ 斷點 → {stage} 已在背景接手:{sid} · 看進度 claude attach {sid}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
