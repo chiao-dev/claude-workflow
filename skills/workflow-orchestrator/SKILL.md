@@ -375,7 +375,8 @@ G9 要不要派看這筆(見 S9c):任一輪有分歧就派;沒記等於有分歧
 UI 專案開 app 導航到目標畫面截圖(放進 `$SMOKE_SCREENSHOTS`)、API 打一次端點、CLI 跑一次指令。
 **沒過就停在這裡,G9/G10 不派** —— 功能不對,審它幹嘛。退回 S8。
 **判定只讀 `smoke.json` / `$SMOKE_RESULTS`,不要 `Read` 截圖**(見「context 紀律」)。截圖給人看:
-在證據表和 PR 留言裡用路徑或連結掛出來。
+本機證據表直接顯示,PR 留言只列檔名。截圖、smoke 產物、測試原始輸出不進 git(`init-project.sh` 寫進 `.gitignore`),
+判定用的 JSON 照常 commit。
 
 規格含 6c 時,整支 smoke 指令 exit 0 仍不夠。指令必須把逐 Scenario 結果寫到
 `$SMOKE_RESULTS`,每條列 `id`、`ok:true`、涵蓋的 1-based `examples`,以及本輪放在
