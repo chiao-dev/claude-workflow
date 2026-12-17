@@ -171,6 +171,8 @@ smoke 沒有的專案要在這裡**一起寫出來**(通常是一支 `scripts/sm
 ### S1 識別
 
 1. 問 ticket id(可跳過)、一句功能描述
+1b. **要修的是已經 merge 進整合分支的行為** → 先照 `/workflow:escape` 登記漏網(它自己一個小 PR),再往下開這張卡。
+    拿不準算不算就問人。沒登記,「哪些蟲根本沒被抓過」就量不到 —— 一個 iOS 專案回填時,41 個修正 PR 一筆都沒記
 2. 記錄 `{name}`(kebab-case)與分支名 `feat/[{TICKET}-]{name}`
 2b. **推定六個風險旗標 —— 不問人**。依功能描述各判 true/false,寫進 `meta.risk_flags`:
     - **permissions** 系統 / 平台權限(相機、麥克風、通知、定位;Info.plist 權限字串、entitlements)
