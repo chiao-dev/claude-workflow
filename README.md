@@ -2,10 +2,6 @@
 
 一條 spec-driven 的開發流水線,給 [Claude Code](https://claude.com/claude-code) 用。
 
-另提供同 repository、選配的 [Codex 四階段精簡 profile](docs/codex-lean-pipeline.md)：
-`定方向 → Codex 完成工作 → 自動驗證 → 使用者按 merge`。它重用既有 gate，
-不會取代下面的 Claude workflow。
-
 **目標:你不再讀程式碼,但你知道它是對的 —— 因為每一句「這是對的」都得跑得出來。**
 
 ---
@@ -91,7 +87,6 @@ S13 ⏸ 你按 merge      merge 後 cleanup 清掉這張卡的 worktree(先確�
 ```bash
 brew install --cask claude
 brew install gh          # 或 glab
-npm install -g @openai/codex   # 選配:跨引擎去相關性
 
 git clone https://github.com/<you>/claude-workflow.git ~/code/claude-workflow
 ~/code/claude-workflow/scripts/setup.sh
