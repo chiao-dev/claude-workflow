@@ -5,12 +5,11 @@
 #   ./scripts/setup.sh
 #
 # What it does:
-#   1. Checks required tools (claude, codex, git, node)
+#   1. Checks required tools (claude, git, node)
 #   2. Symlinks skills/workflow-orchestrator/ into ~/.claude/skills/
 #   3. Symlinks commands/workflow.md and commands/workflow/ into ~/.claude/commands/
 #   3b. Symlinks agents/*.md into ~/.claude/agents/  (pipeline 派遣用的精簡 agent)
-#   4. Optionally copies templates/codex-AGENTS.md to ~/.codex/AGENTS.md
-#   5. Prints next steps for project-level AGENTS.md and memory
+#   4. Prints next steps for project-level AGENTS.md and memory
 
 set -euo pipefail
 
@@ -38,7 +37,7 @@ echo ""
 # 1. Check tool dependencies
 echo "==> Checking tool dependencies..."
 missing=0
-for tool in claude codex git node npm glab gh; do
+for tool in claude git node npm glab gh; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "    [MISSING] $tool"
     missing=1
@@ -130,21 +129,6 @@ link_command() {
 
 link_command "$REPO_DIR/commands/workflow.md" "$CLAUDE_DIR/commands/workflow.md"
 link_command "$REPO_DIR/commands/workflow"    "$CLAUDE_DIR/commands/workflow"
-echo ""
-
-# 4. Optional: Copy global codex AGENTS.md
-if [ -t 0 ]; then
-  read -r -p "==> Copy templates/codex-AGENTS.md to ~/.codex/AGENTS.md? [y/N] " yn
-  if [[ "${yn:-}" =~ ^[Yy]$ ]]; then
-    mkdir -p "$HOME/.codex"
-    if [ -f "$HOME/.codex/AGENTS.md" ]; then
-      mv "$HOME/.codex/AGENTS.md" "$HOME/.codex/AGENTS.md.bak.$(date +%s)"
-      echo "    Existing AGENTS.md backed up."
-    fi
-    cp "$REPO_DIR/templates/codex-AGENTS.md" "$HOME/.codex/AGENTS.md"
-    echo "    Copied to ~/.codex/AGENTS.md"
-  fi
-fi
 echo ""
 
 echo "==> Done."

@@ -36,7 +36,7 @@ SMOKE_MODES = {"6c"}
 MANUAL_MODES = {"6d"}
 
 # 兩條車道。實測 84 條 findings 有一半集中在兩張碰敏感東西的卡;其餘每張 1–9 條,
-# 卻走一樣的十關。旗標沿用 profiles/codex-lean.yaml 的六個,任一為 true → full。
+# 卻走一樣的十關。六個風險旗標任一為 true → full。
 # 沒寫 risk_flags 的規格 **算 full**(fail closed):忘了填不能變成少過關。
 # 旗標 S1 由 orchestrator 依描述推定(不問人),S3 再拿 impact.files 對 pipeline.yaml 的 risk_paths 複核,
 # 兩者取較嚴的(改造方案 1.3)。路徑命中不能逐卡推翻:誤中就改 risk_paths,跟豁免一樣是修規則。
