@@ -107,10 +107,11 @@ cp ~/code/claude-workflow/templates/project-AGENTS.md.template <repo>/AGENTS.md
 ~/code/claude-workflow/scripts/init-project.sh ios <repo>
 ```
 
-會 scaffold 兩件事:
+會 scaffold 三件事:
 
 - `<repo>/.claude/skills/` —— 兩個專案自備的 skill(`test-writer`、`rd-implementer`)
 - `<repo>/specs/pipeline.yaml` —— **機器可讀**的技術棧綁定,給關卡腳本用
+- `<repo>/.gitignore` 加三條 —— 截圖、smoke 產物、測試原始輸出只留本機;判定用的 JSON 照常進 git
 
 兩層設定的分工:**AGENTS.md 是寫給 AI 讀的散文,`pipeline.yaml` 是給腳本讀的。**
 

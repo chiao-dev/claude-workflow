@@ -14,6 +14,8 @@
 #     four were replaced by scripts/gates/* and the shipped agents/*.
 #     Also scaffolds specs/pipeline.yaml, the machine-readable stack binding
 #     the gate scripts read (AGENTS.md is prose for the AI; this is for scripts).
+#   - Appends .gitignore rules so screenshots, smoke artifacts and raw test output
+#     stay local; the small JSON verdicts are still committed.
 #   - Auto-substitutes {PROJECT_ROOT} with the absolute path of <target-repo>.
 #   - Backs up any pre-existing skill file in-place as SKILL.md.bak.<ts>.
 #   - Lists remaining placeholders the user must edit by hand.
@@ -119,6 +121,22 @@ rules_files: [AGENTS.md]            # 資安基準與架構鐵則
 models: {draft: fable, review: fable, build: opus}
 CFG
   echo "    [write]  $PIPELINE_CFG"
+fi
+
+# 大的證據只留本機:判定讀的是 smoke.json / red.json 這類小檔,它們照常進 git;
+# 截圖、smoke 產物、測試原始輸出一張卡就能上百 MB,commit 進產品 repo 只會讓它越來越肥。
+GITIGNORE="$TARGET/.gitignore"
+MARKER="# claude-workflow: 大的證據只留本機"
+if grep -qxF "$MARKER" "$GITIGNORE" 2>/dev/null; then
+  echo "    [keep]   $GITIGNORE (evidence rules already present)"
+else
+  # 原檔最後一行沒換行就先補一個,不然第一條規則會黏到上一行
+  [ -s "$GITIGNORE" ] && [ -n "$(tail -c1 "$GITIGNORE")" ] && echo >> "$GITIGNORE"
+  printf '%s\n' "$MARKER" \
+    'specs/*/evidence/screenshots/' \
+    'specs/*/evidence/smoke-artifacts/' \
+    'specs/*/evidence/*.raw.txt' >> "$GITIGNORE"
+  echo "    [write]  $GITIGNORE (evidence rules)"
 fi
 
 echo ""
