@@ -5,12 +5,14 @@ category: Workflow
 tags: [workflow, init, config]
 ---
 
+**路徑:** 這裡的 `scripts/…` 都是 `${CLAUDE_PLUGIN_ROOT}/scripts/…`,在產品 repo 裡用這個絕對路徑跑。
+
 跑 S0:專案問卷 → `specs/pipeline.yaml`。
 
 **什麼時候跑**
 
 `specs/pipeline.yaml` 不存在,或 `scripts/gates/config-check` 說有缺。
-`/workflow` 自己會在 S0 檢查並轉進來,也可以手動叫。
+`/workflow:run` 自己會在 S0 檢查並轉進來,也可以手動叫。
 
 **動作**
 

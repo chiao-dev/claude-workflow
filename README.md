@@ -92,8 +92,15 @@ git clone https://github.com/<you>/claude-workflow.git ~/code/claude-workflow
 ~/code/claude-workflow/scripts/setup.sh
 ```
 
-`setup.sh` 會 symlink skill、slash commands、以及 `agents/` 底下的八個精簡 agent。
-**agent 定義要重啟 Claude Code session 才會載入。**
+`setup.sh` 把這個 repo 裝成 Claude Code plugin `workflow@claude-workflow`(skill、slash commands、八個精簡 agent),
+舊版留在 `~/.claude` 的 symlink 會先搬進備份。**裝完要重啟 Claude Code session 才會載入。**
+
+裝的是 GitHub 上整合分支的那一版,複製進 `~/.claude/plugins/cache`,clone 下來的工作樹怎麼切分支都不影響線上:
+
+- **發新版**:PR 裡把 `.claude-plugin/plugin.json` 的 `version` 調高 → merge → 打 tag →
+  `claude plugin marketplace update claude-workflow && claude plugin update workflow@claude-workflow`。
+  沒調 `version` 的 merge 不會換掉已裝的版本
+- **試開發中的分支**:`claude --plugin-dir <worktree>` 開的 session 用那棵樹,蓋過已裝的版本,只影響那一個 session
 
 ### 每個專案
 
@@ -116,7 +123,7 @@ cp ~/code/claude-workflow/templates/project-AGENTS.md.template <repo>/AGENTS.md
 
 | 指令 | 做什麼 |
 |---|---|
-| `/workflow <描述>` | 完整流程 |
+| `/workflow:run <描述>` | 完整流程 |
 | `/workflow:spec` | 只寫規格,停在 S6 |
 | `/workflow:test` | 寫測試並擷取 RED 證據 |
 | `/workflow:implement` | 實作到全綠 |
@@ -226,6 +233,7 @@ G10 must_fix 條數、漏網 —— 變差時分不出是哪一站。那時從�
 
 ```
 claude-workflow/
+├── .claude-plugin/                 plugin.json(版本、指令名稱)、marketplace.json
 ├── skills/workflow-orchestrator/
 │   ├── SKILL.md                    ← 唯一的規範來源
 │   ├── PIPELINE.md                 ← 入口(不是鏡像)

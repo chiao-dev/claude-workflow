@@ -1,0 +1,37 @@
+{
+  "name": "workflow",
+  "version": "1.0.0",
+  "description": "Spec-driven pipeline: 規格 → 測試 RED → 實作 → 腳本關卡 → smoke → 付費審查 → PR。人只批准說明頁、按 merge。",
+  "author": {
+    "name": "chiao-dev"
+  },
+  "commands": {
+    "run": {
+      "source": "./commands/workflow.md"
+    },
+    "spec": {
+      "source": "./commands/workflow/spec.md"
+    },
+    "test": {
+      "source": "./commands/workflow/test.md"
+    },
+    "implement": {
+      "source": "./commands/workflow/implement.md"
+    },
+    "verify": {
+      "source": "./commands/workflow/verify.md"
+    },
+    "dashboard": {
+      "source": "./commands/workflow/dashboard.md"
+    },
+    "runs": {
+      "source": "./commands/workflow/runs.md"
+    },
+    "init": {
+      "source": "./commands/workflow/init.md"
+    },
+    "escape": {
+      "source": "./commands/workflow/escape.md"
+    }
+  }
+}

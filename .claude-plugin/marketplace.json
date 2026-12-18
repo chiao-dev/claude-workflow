@@ -1,0 +1,14 @@
+{
+  "name": "claude-workflow",
+  "description": "claude-workflow 的 pipeline plugin",
+  "owner": {
+    "name": "chiao-dev"
+  },
+  "plugins": [
+    {
+      "name": "workflow",
+      "source": "./",
+      "description": "Spec-driven pipeline: 規格 → 測試 RED → 實作 → 腳本關卡 → smoke → 付費審查 → PR。人只批准說明頁、按 merge。"
+    }
+  ]
+}

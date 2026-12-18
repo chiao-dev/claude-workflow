@@ -12,7 +12,7 @@ tags: [workflow, spec]
 **動作**
 
 ```
-Skill(skill="workflow-orchestrator", args="--only-spec $ARGUMENTS")
+Skill(skill="workflow:workflow-orchestrator", args="--only-spec $ARGUMENTS")
 ```
 
 **注意**

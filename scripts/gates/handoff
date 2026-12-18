@@ -9,7 +9,7 @@
 九月寫進去之後最長的一個 session 仍跨了約 30 張卡 —— 建議不會被照做,所以改成腳本。
 
 背景 session 一律從**主 checkout** 啟動:那裡是信任過的目錄,卡的 worktree 不是(`claude --bg` 在沒信任的
-目錄直接拒絕)。新 session 收到 `/workflow --resume <卡> <站> <worktree>`,S1 看到就不問,cd 進 worktree 接手。
+目錄直接拒絕)。新 session 收到 `/workflow:run --resume <卡> <站> <worktree>`,S1 看到就不問,cd 進 worktree 接手。
 
 開過的 session id 記在 evidence/handoff.json(status.json 每次被 dashboard 整份重寫,放那裡會不見)。
 背景 session 做完不會自己結束,會一直掛著 idle:每次接手順便停掉更早的,同一張卡最多留兩個
@@ -79,7 +79,7 @@ def main(argv: list[str]) -> int:
         return 0
 
     stage = argv[1]
-    prompt = f"/workflow --resume {name} {stage} {worktree}"
+    prompt = f"/workflow:run --resume {name} {stage} {worktree}"
     proc = claude("--bg", "--name", f"{name} {stage}", "--permission-mode", "auto", prompt, cwd=home)
     found = re.search(r"backgrounded\s*·\s*([0-9a-f]{6,})", proc.stdout)
     if proc.returncode != 0 or not found:
