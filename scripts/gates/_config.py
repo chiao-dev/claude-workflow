@@ -73,7 +73,7 @@ DEFAULTS = {
     "risk_paths": None,
     # 改造方案 2.1/2.2:每一站派哪個模型(站 × 車道),scripts/gates/dispatch 查這張表。
     # 沒列的車道 = 那個車道不派這一站。agents/*.md 的 frontmatter 只是沒經過 dispatch 直接派時的缺省。
-    # 起始值是方案 2.2 的建議分配(chiao 決定一次全換;出事時一格一格退回去試,見 SKILL.md「模型與額度」)。
+    # 起始值是方案 2.2 的建議分配(chiao 決定一次全換;出事時一格一格退回去試,見 README「量測與調整 → 模型表」)。
     "models": {
         "S3": {"lite": "opus", "full": "fable"},
         "S4": {"full": ["opus", "sonnet"]},
