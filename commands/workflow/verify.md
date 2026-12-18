@@ -5,6 +5,8 @@ category: Workflow
 tags: [workflow, verify, gates]
 ---
 
+**路徑:** 這裡的 `scripts/…` 都是 `${CLAUDE_PLUGIN_ROOT}/scripts/…`,在產品 repo 裡用這個絕對路徑跑。
+
 跑 S9 的三段:腳本 → smoke → 付費。
 
 **動作**

@@ -5,6 +5,8 @@ category: Workflow
 tags: [workflow, escape, metrics]
 ---
 
+**路徑:** 這裡的 `scripts/…` 都是 `${CLAUDE_PLUGIN_ROOT}/scripts/…`,在產品 repo 裡用這個絕對路徑跑。
+
 人只講一句話(例:「iOS 背景回來後通話畫面卡住」)。其餘欄位你追查後填,**填完給人確認才開 PR**。
 
 **1. 記下那句話與發現日期**(人沒說日期就用今天)。

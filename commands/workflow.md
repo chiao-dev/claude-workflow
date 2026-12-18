@@ -7,15 +7,15 @@ tags: [workflow, pipeline, tdd, verification]
 
 跑完整的 pipeline。
 
-**輸入**(`/workflow` 後面的 `$ARGUMENTS`):一句功能描述,例如 `/workflow 新增收藏夾`
+**輸入**(`/workflow:run` 後面的 `$ARGUMENTS`):一句功能描述,例如 `/workflow:run 新增收藏夾`
 
 **動作**
 
-立刻用 **Skill 工具**叫 `workflow-orchestrator`,把 `$ARGUMENTS` 當 args 傳進去。
+立刻用 **Skill 工具**叫 `workflow:workflow-orchestrator`,把 `$ARGUMENTS` 當 args 傳進去。
 不要用 Read 讀 skill 檔 —— 讓 Skill 工具去載。
 
 ```
-Skill(skill="workflow-orchestrator", args="$ARGUMENTS")
+Skill(skill="workflow:workflow-orchestrator", args="$ARGUMENTS")
 ```
 
 **注意**

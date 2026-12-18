@@ -17,7 +17,7 @@ persona 已經寫在 `agents/*.md` 的定義裡,所以派遣訊息只負責**提
 ## S3 · spec-grill
 
 ```
-Agent(subagent_type="spec-grill", description="S3 spec-grill {name}", prompt=...)
+Agent(subagent_type="workflow:spec-grill", description="S3 spec-grill {name}", prompt=...)
 ```
 
 素材:
@@ -38,7 +38,7 @@ Agent(subagent_type="spec-grill", description="S3 spec-grill {name}", prompt=...
 ## S4 · spec-reader ×2
 
 ```
-Agent(subagent_type="spec-reader", description="S4 spec-reader {name}", prompt=...)   # ×2,一則訊息同時派
+Agent(subagent_type="workflow:spec-reader", description="S4 spec-reader {name}", prompt=...)   # ×2,一則訊息同時派
 ```
 
 **規格內容直接貼在 prompt 裡** —— 它沒有工具,這是刻意的隔離。
@@ -68,7 +68,7 @@ SC-001:
 ## G9 · spec-oracle
 
 ```
-Agent(subagent_type="spec-oracle", description="G9 spec-oracle {name}", prompt=...)
+Agent(subagent_type="workflow:spec-oracle", description="G9 spec-oracle {name}", prompt=...)
 ```
 
 只在 `dispatch … G9` 印得出來時派:金流、權限、不可逆資料(旗標或路徑),或 S4 讀出分歧。
@@ -92,7 +92,7 @@ Agent(subagent_type="spec-oracle", description="G9 spec-oracle {name}", prompt=.
 ## G10 · code-adversary
 
 ```
-Agent(subagent_type="code-adversary", description="G10 code-adversary {name}", prompt=...)
+Agent(subagent_type="workflow:code-adversary", description="G10 code-adversary {name}", prompt=...)
 ```
 
 素材:
@@ -126,7 +126,7 @@ Agent(subagent_type="code-adversary", description="G10 code-adversary {name}", p
 審查後為了修 finding 改了程式,不重派整張 G10,改派這個。**不算 G10 重派。**
 
 ```
-Agent(subagent_type="fix-reviewer", description="G10-fix fix-reviewer {name}", prompt=...)
+Agent(subagent_type="workflow:fix-reviewer", description="G10-fix fix-reviewer {name}", prompt=...)
 ```
 
 素材:
@@ -155,7 +155,7 @@ Agent(subagent_type="fix-reviewer", description="G10-fix fix-reviewer {name}", p
 ## S7 · red-writer
 
 ```
-Agent(subagent_type="red-writer", description="S7 red-writer {name}", prompt=...)
+Agent(subagent_type="workflow:red-writer", description="S7 red-writer {name}", prompt=...)
 ```
 
 素材:凍結規格的路徑、專案 `test-writer` skill 的路徑、測試指令、`red-capture` 的用法
@@ -170,7 +170,7 @@ Agent(subagent_type="red-writer", description="S7 red-writer {name}", prompt=...
 ## S7½ · test-reviewer
 
 ```
-Agent(subagent_type="test-reviewer", description="S7½ test-reviewer {name}", prompt=...)
+Agent(subagent_type="workflow:test-reviewer", description="S7½ test-reviewer {name}", prompt=...)
 ```
 
 素材:規格路徑(它要對 examples)、測試檔路徑。它沒有寫檔工具:回傳的 JSON 由你原樣存成 `evidence/test-review.agent.json`。
@@ -185,7 +185,7 @@ Agent(subagent_type="test-reviewer", description="S7½ test-reviewer {name}", pr
 ## S8 · green-writer
 
 ```
-Agent(subagent_type="green-writer", description="S8 green-writer {name}", prompt=...)
+Agent(subagent_type="workflow:green-writer", description="S8 green-writer {name}", prompt=...)
 ```
 
 素材:凍結測試的路徑、專案 `rd-implementer` skill 的路徑、測試指令、`rules_files` 的路徑、

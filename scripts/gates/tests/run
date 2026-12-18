@@ -1000,7 +1000,7 @@ def test_handoff(tmp: pathlib.Path) -> None:
     check("handoff:從主 checkout 開背景 session(worktree 沒信任),auto 權限,帶 --resume 卡名、站、worktree",
           code == 0 and first.get("cwd") == str(root.resolve())
           and first.get("args", [])[:5] == ["--bg", "--name", "zeta S8", "--permission-mode", "auto"]
-          and first["args"][-1] == f"/workflow --resume zeta S8 {wt.resolve()}", out + json.dumps(first))
+          and first["args"][-1] == f"/workflow:run --resume zeta S8 {wt.resolve()}", out + json.dumps(first))
     check("handoff:印一行告訴人怎麼看進度;狀態寫成新的那站、不是在等人(看板直接看得到 id)",
           "claude attach 00000000" in out and status.get("stage") == "S8" and status.get("blocked_on") is None
           and "00000000" in status.get("label", ""), out + json.dumps(status, ensure_ascii=False))
@@ -1016,7 +1016,7 @@ def test_handoff(tmp: pathlib.Path) -> None:
     code, out = handoff(str(spec), "S9", fail=True, cwd=wt)
     status = json.loads((ev / "status.json").read_text())
     check("handoff 開不起來 → 退出 1、印手動指令、狀態寫成等人(不會無聲卡住),紀錄不動",
-          code == 1 and "Workspace not trusted" in out and f'claude "/workflow --resume zeta S9 {wt.resolve()}"' in out
+          code == 1 and "Workspace not trusted" in out and f'claude "/workflow:run --resume zeta S9 {wt.resolve()}"' in out
           and status.get("blocked_on") == "human"
           and json.loads((ev / "handoff.json").read_text()) == ledger, out + json.dumps(status, ensure_ascii=False))
     code, out = handoff(str(spec), "S10", cwd=wt)
@@ -3090,7 +3090,7 @@ def test_dispatch(tmp: pathlib.Path) -> None:
 
     code, out = disp("S8")
     check("full 卡 S8 → 表上的 sonnet,印出照抄就能派的 Agent(...)(description 是 runs 認得的格式)",
-          code == 0 and 'Agent(subagent_type="green-writer", description="S8 green-writer demo", model="sonnet", prompt=...)' in out, out)
+          code == 0 and 'Agent(subagent_type="workflow:green-writer", description="S8 green-writer demo", model="sonnet", prompt=...)' in out, out)
     disp("S8", "--result", "fail")
     code, out = disp("S8", "--result", "fail")
     check("沒有還沒記結果的派遣 → 拒記(同一次不能記兩個結果)", code == 1 and "先 dispatch" in out, out)
@@ -3128,7 +3128,7 @@ def test_dispatch(tmp: pathlib.Path) -> None:
     check("降級只算那一次:下一次 G10 照表 fable", 'model="fable"' in out, out)
     code, out = disp("S4")
     check("S4 → 兩個讀者兩行,各自的模型(opus + sonnet),記成一筆",
-          code == 0 and out.count('Agent(subagent_type="spec-reader", description="S4 spec-reader demo"') == 2
+          code == 0 and out.count('Agent(subagent_type="workflow:spec-reader", description="S4 spec-reader demo"') == 2
           and 'model="opus"' in out and 'model="sonnet"' in out and state()["S4"][-1]["model"] == ["opus", "sonnet"], out)
     code, out = disp("S5")
     check("不認得的站 → 拒絕", code == 2 and "不認得的站" in out, out)
@@ -3286,7 +3286,7 @@ def test_fewer_dispatch(tmp: pathlib.Path) -> None:
     disp = lambda *a: run_gate("dispatch", spec, *a, cwd=root)
     code, out = disp("G9")
     check("dispatch G9:full 卡沒記 S4 → 照派,講出原因",
-          code == 0 and "要派:S4 沒記比對結果" in out and 'subagent_type="spec-oracle"' in out, out)
+          code == 0 and "要派:S4 沒記比對結果" in out and 'subagent_type="workflow:spec-oracle"' in out, out)
     disp("S4")
     code, out = disp("S4", "--result", "pass")
     code, out = disp("G9")

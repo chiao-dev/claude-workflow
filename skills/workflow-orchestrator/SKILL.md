@@ -1,12 +1,14 @@
 ---
 name: workflow-orchestrator
-description: 從一句需求到開好的 PR —— 規格撰寫(挑洞 + 隔離讀者偵測歧義 + 說明頁批准)、TDD 測試(審過才凍結)、實作、腳本關卡、smoke、付費審查(三類分流)、自動推 + PR 留言、CI。人類批准說明頁、按 merge;中間只在 PR 上有「需要你決定」時才出現,而且沒有一次需要讀程式碼。Triggers on "/workflow", "跑 pipeline", "全流程", "從頭開始", "自動化流程".
+description: 從一句需求到開好的 PR —— 規格撰寫(挑洞 + 隔離讀者偵測歧義 + 說明頁批准)、TDD 測試(審過才凍結)、實作、腳本關卡、smoke、付費審查(三類分流)、自動推 + PR 留言、CI。人類批准說明頁、按 merge;中間只在 PR 上有「需要你決定」時才出現,而且沒有一次需要讀程式碼。Triggers on "/workflow:run", "跑 pipeline", "全流程", "從頭開始", "自動化流程".
 ---
 
 # workflow
 
 端到端 pipeline。**你固定出現兩次:批准說明頁、按 merge。中間只在 PR 上有「需要你決定」時才叫你。
 沒有一次需要讀程式碼。**
+
+**路徑:** 本 skill、`references/` 與各指令裡的 `scripts/…` 都是 `${CLAUDE_PLUGIN_ROOT}/scripts/…`,`<pipeline>` 就是 `${CLAUDE_PLUGIN_ROOT}`。在產品 repo 裡用這個絕對路徑跑;派遣訊息裡也寫這個絕對路徑。
 
 ## 六條核心規則
 

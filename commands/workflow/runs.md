@@ -5,6 +5,8 @@ category: Workflow
 tags: [workflow, status]
 ---
 
+**路徑:** 這裡的 `scripts/…` 都是 `${CLAUDE_PLUGIN_ROOT}/scripts/…`,在產品 repo 裡用這個絕對路徑跑。
+
 列出所有在飛的功能。
 
 **動作**

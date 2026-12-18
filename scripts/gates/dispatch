@@ -30,7 +30,8 @@ LADDER = _config.MODEL_LADDER
 
 def agent_line(station: str, card: str, model: str, effort: str | None) -> str:
     extra = f', effort="{effort}"' if effort else ""
-    return (f'Agent(subagent_type="{_config.STATION_AGENTS[station]}", description="{station} '
+    # plugin 裡的 agent 名稱帶 plugin 前綴;description 照舊用裸名,runs --cost 靠它歸屬
+    return (f'Agent(subagent_type="workflow:{_config.STATION_AGENTS[station]}", description="{station} '
             f'{_config.STATION_AGENTS[station]} {card}", model="{model}"{extra}, prompt=...)')
 
 
